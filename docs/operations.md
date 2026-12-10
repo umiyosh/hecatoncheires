@@ -156,8 +156,10 @@ The short version, because it surprises people:
 - A Job gets **case edits** (`case__update_case`, `case__assign` /
   `case__unassign`, and `case__update_case_status` where a case status set
   exists), **action management** in channel-mode workspaces, **workspace
-  knowledge**, **memos** (when enabled), **web fetch**, and a single
-  channel-pinned Slack poster (`slack__post_to_case_channel`).
+  knowledge**, **memos** (when enabled), **web fetch**, a single
+  channel-pinned Slack poster (`slack__post_to_case_channel`) and, on a
+  channel-mode case, a writer for the bot's own section of the case channel's
+  canvas (`slack__update_case_canvas`).
 - A Job does **NOT** get the Slack *search* tools, Notion, or GitHub. Those are
   wired only into the interactive / investigation contexts. A Job that needs
   external context must already have it in the case — it cannot fetch it live.

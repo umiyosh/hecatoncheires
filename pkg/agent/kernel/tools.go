@@ -44,6 +44,9 @@ type ToolDeps struct {
 	// through. It is a narrower interface than SlackBot on purpose: an LLM holding
 	// the post tool must not reach the wider Slack surface.
 	SlackPoster slackpost.Poster
+	// CaseCanvas backs slack__update_case_canvas beside the poster. Optional:
+	// nil builds no canvas tool.
+	CaseCanvas slackpost.CaseCanvas
 	// SlackLimits bounds how much of a Slack read tool's result reaches the
 	// model context. The zero value leaves both bounds disabled.
 	SlackLimits    slacktool.Limits
@@ -316,6 +319,10 @@ func buildToolSetDeps(d ToolDeps, sc Scope, entry *model.WorkspaceEntry, target 
 			// A thread-mode case's output belongs in the case thread, not at the
 			// monitored channel's root where it would be lost among other traffic.
 			DefaultThreadTS: target.SlackThreadTS,
+			// slackpost builds the canvas writer only for a channel-mode case.
+			Canvas:      d.CaseCanvas,
+			WorkspaceID: sc.WorkspaceID,
+			CaseID:      target.ID,
 		}
 	}
 

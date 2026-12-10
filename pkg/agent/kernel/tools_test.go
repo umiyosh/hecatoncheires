@@ -118,6 +118,10 @@ type stubSlackPoster struct {
 	slackpost.Poster
 }
 
+type stubCaseCanvas struct {
+	slackpost.CaseCanvas
+}
+
 type stubActionMutator struct {
 	core.ActionMutator
 }
@@ -462,6 +466,7 @@ func TestToolFactoryBuildsTheJobPalette(t *testing.T) {
 		Registry:    testRegistry(channelWorkspace()),
 		SlackBot:    stubSlackBot{},
 		SlackPoster: stubSlackPoster{},
+		CaseCanvas:  stubCaseCanvas{},
 		// The writers have to be wired for the write tools to exist at all.
 		ActionUC: stubActionMutator{},
 		CaseUC:   stubCaseMutator{},
@@ -486,9 +491,39 @@ func TestToolFactoryBuildsTheJobPalette(t *testing.T) {
 	// Case edits, the channel-pinned poster, and Slack reads.
 	gt.Bool(t, slices.Contains(names, "case__update_case")).True()
 	gt.Bool(t, slices.Contains(names, "slack__post_to_case_channel")).True()
+	gt.Bool(t, slices.Contains(names, "slack__update_case_canvas")).True()
 	gt.Bool(t, slices.Contains(names, "slack__get_messages")).True()
 	// A Job has never had GitHub.
 	gt.Bool(t, hasPrefixIn(names, "github__")).False()
+}
+
+// A thread-mode Case's channel is the monitored channel every Case of the
+// workspace shares, so its canvas is not the run's to write: the poster stays,
+// the canvas tool does not exist.
+func TestToolFactoryWithholdsTheCanvasToolFromAThreadModeCase(t *testing.T) {
+	ctx := context.Background()
+	repo := memory.New()
+	ctx = seedCase(t, ctx, repo, &model.Case{
+		Title:          "thread target",
+		SlackChannelID: "C-MONITOR",
+		SlackThreadTS:  "1700000000.000100",
+	})
+
+	factory, err := kernel.NewToolFactory(kernel.ToolDeps{
+		Repo:        repo,
+		Registry:    testRegistry(threadWorkspace()),
+		SlackBot:    stubSlackBot{},
+		SlackPoster: stubSlackPoster{},
+		CaseCanvas:  stubCaseCanvas{},
+	})
+	gt.NoError(t, err).Required()
+
+	sc := kernel.Scope{WorkspaceID: "ws-1", CaseID: 1, ToolSets: []string{kernel.ToolSetsAll}}
+	tools, err := factory(ctx, newProcess(kernel.AgentJobSimple, sc))
+	gt.NoError(t, err).Required()
+	names := toolNames(tools)
+	gt.Bool(t, slices.Contains(names, "slack__post_to_case_channel")).True()
+	gt.Bool(t, slices.Contains(names, "slack__update_case_canvas")).False()
 }
 
 type stubMemoMutator struct {
@@ -516,6 +551,7 @@ var writeTools = []string{
 	"case__create_case",
 	"case__create_action",
 	"slack__post_to_case_channel",
+	"slack__update_case_canvas",
 	"slack__post_message",
 	"memo__apply_memo_changes",
 	"knowledge__create_knowledge",
@@ -549,6 +585,7 @@ func TestToolFactoryDeclaresAPlannerOnlyItsReadTools(t *testing.T) {
 		Registry:          testRegistry(ws),
 		SlackBot:          stubSlackBot{},
 		SlackPoster:       stubSlackPoster{},
+		CaseCanvas:        stubCaseCanvas{},
 		ActionUC:          stubActionMutator{},
 		CaseUC:            stubCaseMutator{},
 		MemoUC:            stubMemoMutator{},
@@ -601,6 +638,7 @@ func TestToolFactoryDeclaresAPlannerOnlyItsReadTools(t *testing.T) {
 		gt.NoError(t, err).Required()
 		names := toolNames(tools)
 		gt.Bool(t, slices.Contains(names, "slack__post_to_case_channel")).True()
+		gt.Bool(t, slices.Contains(names, "slack__update_case_canvas")).True()
 		gt.Bool(t, slices.Contains(names, "case__update_case")).True()
 		gt.Bool(t, slices.Contains(names, "memo__apply_memo_changes")).True()
 	})
@@ -642,6 +680,7 @@ func TestToolFactoryDeclaresAPlannerOnlyItsReadTools(t *testing.T) {
 		tools, err := factory(ctx, newProcess(kernel.AgentTask, task))
 		gt.NoError(t, err).Required()
 		gt.Bool(t, slices.Contains(toolNames(tools), "slack__post_to_case_channel")).True()
+		gt.Bool(t, slices.Contains(toolNames(tools), "slack__update_case_canvas")).True()
 	})
 }
 

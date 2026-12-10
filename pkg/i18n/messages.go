@@ -241,6 +241,7 @@ var messagesEN = [msgKeyCount]string{
 	MsgCaseChangeAssigneeUnassigned: ":bust_in_silhouette: %s unassigned %s",
 	MsgCaseChangeArchived:           ":file_cabinet: %s archived this case",
 	MsgCaseChangeUnarchived:         ":outbox_tray: %s unarchived this case",
+	MsgCaseCanvasBotHeading:         "Status summary (rewritten by the bot; edits here are overwritten)",
 }
 
 var messagesJA = [msgKeyCount]string{
@@ -467,4 +468,5 @@ var messagesJA = [msgKeyCount]string{
 	MsgCaseChangeAssigneeUnassigned: ":bust_in_silhouette: %s が %s のアサインを解除しました",
 	MsgCaseChangeArchived:           ":file_cabinet: %s がこのケースをアーカイブしました",
 	MsgCaseChangeUnarchived:         ":outbox_tray: %s がこのケースのアーカイブを解除しました",
+	MsgCaseCanvasBotHeading:         "状況のまとめ（ボットが書き換えます。ここへの編集は上書きされます）",
 }

@@ -100,7 +100,9 @@ no Action tools and it closes a Case by moving it to a closed board status:
 | `slack__search_messages` | R | Workspace-wide message search (`search.messages`). | Requires a Slack **User** OAuth token with `search:read`. See [slack.md](slack.md#user-token-scopes). Wired into the interactive / investigation contexts **and into Jobs** (both modes) when the User token is configured. |
 | `slack__get_messages` | R | Bulk-fetch 1–10 messages with thread context (parallel, partial failure tolerated). `order: "latest"` keeps the thread root and the newest replies of a long thread instead of its first messages. | Wired into the interactive / investigation contexts **and into Jobs** (both modes) when a Slack service is configured. Reads via the User token when present, else via the bot if it is a channel member. Thread-mode Jobs use this to read their case thread first (the thread's `slack_thread_ts` is in the Job system prompt). |
 | `slack__post_message` | W | Post a message to the case's Slack channel (supports `thread_ts`). | Used by the assist / mention flow, where the agent posts where it directs. Not suppressed by a Job's `quiet`. |
-| `slack__post_to_case_channel` | W | Post a message to the case's bound channel. Optional `style`: `"normal"` (default) posts a regular message; `"context"` posts the text inside a context block, which Slack shows as small grey text (see below). | **The only Slack *write* tool a Job gets** (Jobs also get the read tools above). The channel id is hard-pinned to `Case.SlackChannelID`; arbitrary channels are not reachable. Wired only when a Slack service is configured and the case has a bound channel. Both `serve` and `tick` must be given a Slack bot token — a sweep executes the runs it dispatches, so a `tick` without one leaves this tool unbuilt. The same holds for every other integration on the Job palette (Notion, GitHub, Jira, WebFetch): see [cli.md](cli.md#tick). |
+| `slack__post_to_case_channel` | W | Post a message to the case's bound channel. Optional `style`: `"normal"` (default) posts a regular message; `"context"` posts the text inside a context block, which Slack shows as small grey text (see below). | **The only Slack *posting* tool a Job gets** (Jobs also get the read tools above, and `slack__update_case_canvas` on a channel-mode case). The channel id is hard-pinned to `Case.SlackChannelID`; arbitrary channels are not reachable. Wired only when a Slack service is configured and the case has a bound channel. Both `serve` and `tick` must be given a Slack bot token — a sweep executes the runs it dispatches, so a `tick` without one leaves this tool unbuilt. The same holds for every other integration on the Job palette (Notion, GitHub, Jira, WebFetch): see [cli.md](cli.md#tick). |
+
+| `slack__update_case_canvas` | W | Rewrite the bot's section of the canvas of the case's channel. The only argument is `markdown`. | Job palette only (`slack_post` toolset), **channel-mode cases only**: a thread-mode case's channel is the monitored channel all its cases share, so its canvas is not the case's to write. The channel comes from `Case.SlackChannelID`, never from the model. Uses the bot token and needs the `canvases:write` and `canvases:read` scopes ([slack.md](slack.md#bot-token-scopes)). See below. |
 
 **`style: "context"` is for routine notices.** A recurring Job's output — a
 due-date reminder, a triage nudge — otherwise looks exactly like a substantive
@@ -113,6 +115,33 @@ its text is limited to 3000 characters: a longer text is rejected with an error
 before anything is posted, and the agent can shorten it or post with
 `"normal"`. Omitting `style` (or passing an empty string) keeps the plain-text
 behavior.
+
+**`slack__update_case_canvas` owns one section and leaves the rest alone.** The
+tool keeps a status summary in the case channel's canvas current without
+touching what people wrote there:
+
+- On the first call it creates the channel canvas when the channel has none, or
+  appends its section to the end of the existing one. Every later call replaces
+  that section, so the agent passes the complete content each time, not a delta.
+- The section is a **single paragraph** whose first line is a bold, localized
+  heading ("Status summary (rewritten by the bot; edits here are overwritten)" in
+  English). Slack treats each block of a canvas — a paragraph, a heading, one list
+  item — as its own section, so a section made of several blocks could not be
+  found and replaced as a whole. The tool therefore flattens the Markdown: lines
+  are joined with hard line breaks, headings become bold lines, list items become
+  `•` / `(1)` lines, and quote markers, code fences, rules and blank lines are
+  dropped. Inline formatting (bold, italic, links, inline code) is kept.
+- The section is found by searching the canvas for the heading text in every
+  supported language, so a workspace whose language changes keeps rewriting the
+  same section. If the heading appears in more than one section — say a person
+  pasted it elsewhere — the tool writes nothing and returns an error until the
+  extra copy is removed.
+- Mentions (`<@U…>`, `<!here>`, `<!subteam^…>`, canvas mentions) are removed
+  before writing, keeping a mention's label as plain text, so a rewrite every
+  run notifies nobody.
+- The canvas id is recorded on the case (`Case.SlackCanvasID`). If that canvas
+  is deleted, the next call takes the channel's current canvas, or creates a new
+  one, and records it. Recording the id does not change the case's `UpdatedAt`.
 
 **Both Slack read tools are size-bounded.** `--slack-tool-max-text-size` cuts one
 message's `text`, and `--slack-tool-max-result-size` bounds the combined size of
@@ -318,6 +347,7 @@ the mention agent close a case?" (yes — see [Guardrails](#guardrails)).
 | `slack__search_messages`, `slack__get_messages` (read) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `slack__post_message` | — | ✓ (pinned to the case channel) | — | — | — | — |
 | `slack__post_to_case_channel` | — | — | ✓ | ✓ | — | — |
+| `slack__update_case_canvas` | — | — | ✓ | — | — | — |
 | `notion__*` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `github__*` | ✓ | ✓ | — | — | ✓ | ✓ |
 | `jira_*` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
@@ -397,7 +427,7 @@ hard lock.
 | **A Job will not close a case.** Closing a case is a human-only decision. | Jobs (both strategies) | **Prompt only.** `case__update_case_status` can technically set any configured status, including a closed one; the Job system prompt instructs the agent not to. The interactive mention agent (human-initiated) *may* move a case to a closed status. |
 | **No deleting cases.** | All agent contexts | No delete tool exists anywhere (archive replaces delete). |
 | **A Job will not archive actions or delete action steps.** | Jobs | **Code.** `core__archive_action` / `core__unarchive_action` / `core__delete_action_step` are not wired into the Job palette. |
-| **A Job posts only to the case's bound Slack channel.** | Jobs | **Code.** The only Slack write tool a Job gets is `slack__post_to_case_channel`, hard-pinned to `Case.SlackChannelID`. |
+| **A Job posts only to the case's bound Slack channel.** | Jobs | **Code.** The only Slack write tools a Job gets are `slack__post_to_case_channel` and `slack__update_case_canvas`, both hard-pinned to `Case.SlackChannelID`. The canvas tool rewrites only its own section. |
 | **Knowledge stays out of shared storage for private cases.** | Mention agent & Jobs on a private case | **Code.** `knowledge__create_knowledge` / `knowledge__update_knowledge` / `knowledge__create_tag` / `knowledge__update_tag` / `knowledge__delete_tag` are withheld; only read tools remain. |
 | **A Job cannot read its own past run traces.** | Jobs | **Prompt.** Determine idempotency from the current case state, the action list, and Slack history — not from prior traces. |
 | **In a thread-mode workspace only the mention agent changes Actions.** | Thread-mode create / materialize turns, Jobs, the workspace agent | **Code, at the tool wiring.** The kernel withholds the action (`core__*`) tools from every run on a thread-mode workspace whose scope does not set `ThreadModeActions`, and the workspace agent gets no cross-case action tools there. Only the thread-case mention turn sets it, and only on a workspace with `[case] actions = true` (off by default). A thread-mode Job's scope sets `ThreadModeReads` instead, which grants the core read tools and no writer: the case_ref lookups always, and `core__list_actions` / `core__get_action` on a workspace with `[case] actions = true`. The usecase itself accepts Actions on a thread-mode Case, so this is a tool-wiring guardrail only. |

@@ -594,6 +594,7 @@ func buildJobRuntime(deps jobRuntimeDeps) (*job.UseCase, *job.JobRunner, error) 
 		memo:              usecase.NewMemoToolAdapter(deps.UC.Memo),
 		knowledgeAccessor: usecase.NewKnowledgeToolAccessor(deps.UC.Knowledge, deps.UC.Tag),
 		knowledgeMutator:  usecase.NewKnowledgeToolMutator(deps.UC.Knowledge, deps.UC.Tag),
+		caseCanvas:        usecase.NewCaseCanvas(deps.SlackService, deps.UC.Case),
 	}
 
 	toolBuilder := job.ToolBuilderFunc(func(_ context.Context, c *model.Case, ws *model.WorkspaceEntry) []gollem.Tool {
@@ -732,6 +733,7 @@ type jobToolAdapters struct {
 	memo              memotool.MemoMutator
 	knowledgeAccessor knowledgetool.KnowledgeAccessor
 	knowledgeMutator  knowledgetool.KnowledgeMutator
+	caseCanvas        slackpost.CaseCanvas
 }
 
 // buildJobTools assembles the tool slice for a single Job invocation. Action
@@ -792,6 +794,9 @@ func buildJobTools(deps jobRuntimeDeps, adapters jobToolAdapters, c *model.Case,
 			Poster:          usecase.NewSlackPoster(deps.SlackService),
 			ChannelID:       channelID,
 			DefaultThreadTS: threadTS,
+			Canvas:          adapters.caseCanvas,
+			WorkspaceID:     wsID,
+			CaseID:          caseID,
 		})...)
 	}
 	// Slack read-only tools (slack__get_messages / slack__search_messages). Not

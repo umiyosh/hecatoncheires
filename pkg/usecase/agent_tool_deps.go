@@ -29,6 +29,7 @@ func (uc *UseCases) AgentToolDeps() agentkernel.ToolDeps {
 		Registry:          uc.workspaceRegistry,
 		SlackBot:          uc.slackService,
 		SlackPoster:       NewSlackPoster(uc.slackService),
+		CaseCanvas:        NewCaseCanvas(uc.slackService, uc.Case),
 		SlackSearch:       uc.slackSearch,
 		SlackRetriever:    uc.slackRetriever,
 		SlackLimits:       uc.slackToolLimits,
@@ -64,6 +65,17 @@ func NewSlackPoster(svc slack.Service) slackpost.Poster {
 		return nil
 	}
 	return slackPoster{svc: svc}
+}
+
+// NewCaseCanvas returns the canvas writer slack__update_case_canvas is built
+// from, or a nil interface when Slack is not configured — the same nil rule as
+// NewSlackPoster, for the same reason: slackpost.New decides whether the tool
+// exists from Canvas != nil.
+func NewCaseCanvas(svc slack.Service, cases *CaseUseCase) slackpost.CaseCanvas {
+	if svc == nil || cases == nil {
+		return nil
+	}
+	return cases
 }
 
 // slackPoster narrows slack.Service to the two posting calls. The narrowing is

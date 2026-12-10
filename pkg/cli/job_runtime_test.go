@@ -13,6 +13,7 @@ import (
 
 	notiontool "github.com/m-mizutani/hecatoncheires/pkg/agent/tool/notion"
 	slacktool "github.com/m-mizutani/hecatoncheires/pkg/agent/tool/slack"
+	"github.com/m-mizutani/hecatoncheires/pkg/agent/tool/slackpost"
 	"github.com/m-mizutani/hecatoncheires/pkg/cli"
 	"github.com/m-mizutani/hecatoncheires/pkg/cli/config"
 	"github.com/m-mizutani/hecatoncheires/pkg/domain/model"
@@ -154,6 +155,10 @@ func hasCaseTool(tools []gollem.Tool) bool {
 	return false
 }
 
+// fakeJobCanvas stands in for the canvas writer; only construction is
+// exercised, so its method is never called.
+type fakeJobCanvas struct{ slackpost.CaseCanvas }
+
 // readToolNames are the read-only Slack / Notion / Jira tools the Job agent
 // uses to read its case thread and corroborate findings.
 var readToolNames = []string{
@@ -174,6 +179,7 @@ func TestBuildJobTools_ReadToolsWiredInBothModes(t *testing.T) {
 		Retriever: &fakeJobRetriever{},
 		Notion:    &fakeJobNotion{},
 		Jira:      fakeJiraTools(),
+		Canvas:    fakeJobCanvas{},
 	}
 
 	cases := []struct {
@@ -203,6 +209,8 @@ func TestBuildJobTools_ReadToolsWiredInBothModes(t *testing.T) {
 			// The post tool (separate slackpost package) stays wired alongside
 			// the read tools; NewReadOnly must not have displaced it.
 			gt.Bool(t, names["slack__post_to_case_channel"]).True()
+			// The canvas tool exists only where the Case owns its channel.
+			gt.Value(t, names["slack__update_case_canvas"]).Equal(!tc.ws.IsThreadMode())
 			// Read tools are not Action tools, so thread-mode still forgoes
 			// the core__ action tools.
 			if tc.ws.IsThreadMode() {

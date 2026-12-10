@@ -393,6 +393,9 @@ func (c *client) GetChannelInfo(ctx context.Context, channelID string) (*Channel
 	if info.Created != 0 {
 		out.CreatedAt = time.Unix(int64(info.Created), 0).UTC()
 	}
+	if info.Properties != nil {
+		out.CanvasID = info.Properties.Canvas.FileId
+	}
 	return out, nil
 }
 

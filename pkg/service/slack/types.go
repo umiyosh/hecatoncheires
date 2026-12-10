@@ -156,6 +156,20 @@ type Service interface {
 
 	// GetPermalink retrieves the public permalink to a specific message.
 	GetPermalink(ctx context.Context, channelID string, messageTS string) (string, error)
+
+	// CreateChannelCanvas creates the channel canvas of channelID with markdown
+	// as its content and returns the canvas id. A channel that already has one
+	// answers ErrChannelCanvasExists; GetChannelInfo's CanvasID names it.
+	CreateChannelCanvas(ctx context.Context, channelID, markdown string) (string, error)
+
+	// LookupCanvasSections returns the ids of the sections of a canvas whose
+	// text contains containsText. A canvas that no longer exists answers
+	// ErrCanvasNotFound.
+	LookupCanvasSections(ctx context.Context, canvasID, containsText string) ([]string, error)
+
+	// EditCanvas applies one change to a canvas. A canvas that no longer
+	// exists answers ErrCanvasNotFound.
+	EditCanvas(ctx context.Context, canvasID string, change CanvasChange) error
 }
 
 // PostThreadOptions captures the resolved configuration produced by applying
@@ -249,6 +263,7 @@ type ChannelInfo struct {
 	NumMembers int
 	Creator    string    // Slack user ID of the channel creator
 	CreatedAt  time.Time // Channel creation time (UTC)
+	CanvasID   string    // id of the channel canvas; empty when the channel has none
 }
 
 // ConversationMessage represents a message retrieved from Slack conversation history

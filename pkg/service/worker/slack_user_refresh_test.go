@@ -667,3 +667,15 @@ func TestSlackUserRefreshWorker_WSLevelNoTeamIDs(t *testing.T) {
 	// Should have 2 users from default (non-team-scoped) call
 	gt.Number(t, len(users)).Equal(2)
 }
+
+func (*mockSlackService) CreateChannelCanvas(context.Context, string, string) (string, error) {
+	return "", nil
+}
+
+func (*mockSlackService) LookupCanvasSections(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+
+func (*mockSlackService) EditCanvas(context.Context, string, slack.CanvasChange) error {
+	return nil
+}

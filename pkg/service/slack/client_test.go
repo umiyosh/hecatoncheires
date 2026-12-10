@@ -369,6 +369,8 @@ func TestGetChannelInfo_ClassifiesUnavailableChannels(t *testing.T) {
 		switch r.Form.Get("channel") {
 		case "C_OK":
 			_, _ = w.Write([]byte(`{"ok":true,"channel":{"id":"C_OK","name":"general","is_private":true,"is_member":true}}`))
+		case "C_CANVAS":
+			_, _ = w.Write([]byte(`{"ok":true,"channel":{"id":"C_CANVAS","name":"inc-1","properties":{"canvas":{"file_id":"F0CANVAS1","is_empty":false}}}}`))
 		case "C_GONE":
 			_, _ = w.Write([]byte(`{"ok":false,"error":"channel_not_found"}`))
 		default:
@@ -387,6 +389,16 @@ func TestGetChannelInfo_ClassifiesUnavailableChannels(t *testing.T) {
 		gt.NoError(t, err).Required()
 		gt.Bool(t, info.IsPrivate).True()
 		gt.Bool(t, info.IsMember).True()
+	})
+
+	t.Run("maps the channel canvas id", func(t *testing.T) {
+		info, err := svc.GetChannelInfo(ctx, "C_CANVAS")
+		gt.NoError(t, err).Required()
+		gt.Value(t, info.CanvasID).Equal("F0CANVAS1")
+
+		plain, err := svc.GetChannelInfo(ctx, "C_OK")
+		gt.NoError(t, err).Required()
+		gt.Value(t, plain.CanvasID).Equal("")
 	})
 
 	t.Run("channel_not_found is ErrChannelUnavailable", func(t *testing.T) {

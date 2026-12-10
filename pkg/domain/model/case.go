@@ -54,6 +54,12 @@ type Case struct {
 	// SlackThreadTS is the thread parent timestamp. See CaseMode.
 	SlackThreadTS string
 
+	// SlackCanvasID is the channel canvas of a channel-mode Case's channel,
+	// recorded the first time an agent writes its section there so later
+	// writes need no conversations.info lookup. Empty until then, and always
+	// empty for a thread-mode Case, whose channel is shared by every Case.
+	SlackCanvasID string
+
 	// BoardStatus is the configurable workflow status id (the Kanban column)
 	// for thread-mode Cases, validated against the workspace's CaseStatusSet.
 	// Empty for channel-mode Cases, where the configurable status attaches to

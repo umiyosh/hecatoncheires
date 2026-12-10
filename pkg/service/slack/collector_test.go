@@ -267,3 +267,15 @@ func TestIncludesBotMessages(t *testing.T) {
 	gt.Array(t, got).Length(3)
 	gt.Value(t, got[1].Text).Equal("automated alert")
 }
+
+func (*fakeSlackService) CreateChannelCanvas(context.Context, string, string) (string, error) {
+	return "", nil
+}
+
+func (*fakeSlackService) LookupCanvasSections(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+
+func (*fakeSlackService) EditCanvas(context.Context, string, slacksvc.CanvasChange) error {
+	return nil
+}

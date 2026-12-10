@@ -77,6 +77,9 @@ type mockSlackService struct {
 	getChannelInfoFn         func(ctx context.Context, channelID string) (*slack.ChannelInfo, error)
 	listMemberChannelsFn     func(ctx context.Context, userID, teamID string) ([]slack.Channel, error)
 	joinChannelFn            func(ctx context.Context, channelID string) error
+	createChannelCanvasFn    func(ctx context.Context, channelID, markdown string) (string, error)
+	lookupCanvasSectionsFn   func(ctx context.Context, canvasID, containsText string) ([]string, error)
+	editCanvasFn             func(ctx context.Context, canvasID string, change slack.CanvasChange) error
 	joinedChannelIDs         []string
 	invitedChannelID         string
 	invitedUserIDs           []string
@@ -93,6 +96,27 @@ type mockSlackService struct {
 	updatedTexts             []string
 	threadReplyChannelIDs    []string
 	threadReplyTexts         []string
+}
+
+func (m *mockSlackService) CreateChannelCanvas(ctx context.Context, channelID, markdown string) (string, error) {
+	if m.createChannelCanvasFn != nil {
+		return m.createChannelCanvasFn(ctx, channelID, markdown)
+	}
+	return "", nil
+}
+
+func (m *mockSlackService) LookupCanvasSections(ctx context.Context, canvasID, containsText string) ([]string, error) {
+	if m.lookupCanvasSectionsFn != nil {
+		return m.lookupCanvasSectionsFn(ctx, canvasID, containsText)
+	}
+	return nil, nil
+}
+
+func (m *mockSlackService) EditCanvas(ctx context.Context, canvasID string, change slack.CanvasChange) error {
+	if m.editCanvasFn != nil {
+		return m.editCanvasFn(ctx, canvasID, change)
+	}
+	return nil
 }
 
 func (m *mockSlackService) ListJoinedChannels(ctx context.Context, teamID string) ([]slack.Channel, error) {

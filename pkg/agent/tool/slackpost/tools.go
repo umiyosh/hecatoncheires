@@ -1,7 +1,8 @@
-// Package slackpost exposes the Slack-posting gollem tool available to
-// event-driven Agent Jobs. The tool is hard-pinned to the Case's bound
-// Slack channel; the LLM cannot pick an arbitrary channel ID. This is
-// the only writer-side Slack surface a Job has access to.
+// Package slackpost exposes the writer-side Slack tools available to
+// event-driven Agent Jobs: the poster and the case canvas writer. Both are
+// hard-pinned to the Case's bound Slack channel; the LLM cannot pick an
+// arbitrary channel ID. They are the only writer-side Slack surface a Job has
+// access to.
 package slackpost
 
 import (
@@ -39,13 +40,27 @@ type Deps struct {
 	// at the monitored channel's root. Empty for channel-mode cases (posts go
 	// to the channel root by default).
 	DefaultThreadTS string
+
+	// Canvas backs slack__update_case_canvas, which rewrites the bot's section
+	// of the case channel's canvas. WorkspaceID and CaseID identify the case.
+	// The tool is built only for a channel-mode case (no DefaultThreadTS): a
+	// thread-mode case's channel is the monitored channel every case shares,
+	// so its canvas belongs to no single case.
+	Canvas      CaseCanvas
+	WorkspaceID string
+	CaseID      int64
 }
 
 // New builds the writer-side Slack tools available to Jobs.
 func New(deps Deps) []gollem.Tool {
-	return []gollem.Tool{
+	tools := []gollem.Tool{
 		&postToCaseChannelTool{deps: deps},
 	}
+	if deps.Canvas != nil && deps.ChannelID != "" && deps.DefaultThreadTS == "" &&
+		deps.WorkspaceID != "" && deps.CaseID != 0 {
+		tools = append(tools, &updateCaseCanvasTool{deps: deps})
+	}
+	return tools
 }
 
 // Values of the tool's "style" argument.

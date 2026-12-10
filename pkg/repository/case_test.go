@@ -559,6 +559,39 @@ func runCaseRepositoryTest(t *testing.T, newRepo func(t *testing.T) interfaces.R
 		gt.Bool(t, retrieved.IsThreadBound()).True()
 	})
 
+	t.Run("SlackCanvasID round-trips on Create and Update", func(t *testing.T) {
+		repo := newRepo(t)
+		wsID := fmt.Sprintf("ws-%d", time.Now().UnixNano())
+		ctx := context.Background()
+
+		channelID := fmt.Sprintf("C-%d", time.Now().UnixNano())
+		created, err := repo.Case().Create(ctx, wsID, &model.Case{
+			ReporterID:     "U-CANVAS-REPORTER",
+			CreatedAt:      time.Now().UTC(),
+			UpdatedAt:      time.Now().UTC(),
+			Title:          "Canvas case",
+			Status:         types.CaseStatusOpen,
+			SlackChannelID: channelID,
+			SlackCanvasID:  "F-CANVAS-1",
+		})
+		gt.NoError(t, err).Required()
+
+		got, err := repo.Case().Get(ctx, wsID, created.ID)
+		gt.NoError(t, err).Required()
+		gt.Value(t, got.SlackCanvasID).Equal("F-CANVAS-1")
+		gt.Value(t, got.SlackChannelID).Equal(channelID)
+		gt.Value(t, got.Title).Equal("Canvas case")
+		gt.Value(t, got.ReporterID).Equal("U-CANVAS-REPORTER")
+
+		got.SlackCanvasID = "F-CANVAS-2"
+		_, err = repo.Case().Update(ctx, wsID, got)
+		gt.NoError(t, err).Required()
+		updated, err := repo.Case().Get(ctx, wsID, created.ID)
+		gt.NoError(t, err).Required()
+		gt.Value(t, updated.SlackCanvasID).Equal("F-CANVAS-2")
+		gt.Value(t, updated.SlackChannelID).Equal(channelID)
+	})
+
 	t.Run("IsTest round-trips on Create and toggles on Update", func(t *testing.T) {
 		// IsTest is a persisted scalar; a Firestore Create that rebuilt the
 		// struct field-by-field would silently drop it (the canonical bug this

@@ -2515,3 +2515,15 @@ func TestActionUseCase_ActionsEnabled(t *testing.T) {
 		gt.Error(t, err).Is(model.ErrWorkspaceNotFound)
 	})
 }
+
+func (*actionTestSlackMock) CreateChannelCanvas(context.Context, string, string) (string, error) {
+	return "", nil
+}
+
+func (*actionTestSlackMock) LookupCanvasSections(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+
+func (*actionTestSlackMock) EditCanvas(context.Context, string, slacksvc.CanvasChange) error {
+	return nil
+}

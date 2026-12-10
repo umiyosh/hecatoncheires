@@ -205,3 +205,15 @@ func TestSlackCommandHandler(t *testing.T) {
 		gt.String(t, rec.Body.String()).Contains("Failed to open case creation dialog")
 	})
 }
+
+func (*mockSlackServiceForCommand) CreateChannelCanvas(context.Context, string, string) (string, error) {
+	return "", nil
+}
+
+func (*mockSlackServiceForCommand) LookupCanvasSections(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+
+func (*mockSlackServiceForCommand) EditCanvas(context.Context, string, slacksvc.CanvasChange) error {
+	return nil
+}

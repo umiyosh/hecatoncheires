@@ -6777,3 +6777,27 @@ func TestGraphQLHandler_MyOpenCasesDueDate(t *testing.T) {
 	gt.Value(t, data.MyOpenCases[1].Case.Title).Equal("Case without due option")
 	gt.Value(t, data.MyOpenCases[1].Case.DueDate).Nil()
 }
+
+func (*channelNameSlack) CreateChannelCanvas(context.Context, string, string) (string, error) {
+	return "", nil
+}
+
+func (*channelNameSlack) LookupCanvasSections(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+
+func (*channelNameSlack) EditCanvas(context.Context, string, slacksvc.CanvasChange) error {
+	return nil
+}
+
+func (*existingChannelSlack) CreateChannelCanvas(context.Context, string, string) (string, error) {
+	return "", nil
+}
+
+func (*existingChannelSlack) LookupCanvasSections(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+
+func (*existingChannelSlack) EditCanvas(context.Context, string, slacksvc.CanvasChange) error {
+	return nil
+}

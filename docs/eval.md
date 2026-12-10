@@ -253,6 +253,11 @@ entities) — are not listed in the catalog and are not scenario-configurable; t
 eval agent is wired with them directly (knowledge write is withheld for private
 cases, as in production).
 
+`slack__update_case_canvas` is not in the catalog either: like the Slack poster it
+writes through the harness's fake Slack service, which keeps channel canvases in
+memory for the length of the run, so a scenario cannot configure it and no real
+canvas is touched.
+
 ## Diagnostic dumps
 
 Scenarios with a failing check (or all scenarios with `--dump-all`) are dumped

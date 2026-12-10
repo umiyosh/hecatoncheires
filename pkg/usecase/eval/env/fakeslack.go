@@ -3,9 +3,11 @@ package env
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/m-mizutani/goerr/v2"
 	goslack "github.com/slack-go/slack"
 
 	slacksvc "github.com/m-mizutani/hecatoncheires/pkg/service/slack"
@@ -32,11 +34,16 @@ type fakeSlack struct {
 	mu    sync.Mutex
 	seq   int
 	posts []Post
+	// channelCanvas maps a channel to its canvas; canvases holds the content.
+	channelCanvas map[string]string
+	canvases      map[string]*fakeCanvas
 }
 
 var _ slacksvc.Service = (*fakeSlack)(nil)
 
-func newFakeSlack() *fakeSlack { return &fakeSlack{} }
+func newFakeSlack() *fakeSlack {
+	return &fakeSlack{channelCanvas: map[string]string{}, canvases: map[string]*fakeCanvas{}}
+}
 
 func (f *fakeSlack) record(kind, channelID, threadTS, text string) string {
 	f.mu.Lock()
@@ -75,6 +82,65 @@ func (f *fakeSlack) UpdateMessage(_ context.Context, _ string, _ string, _ []gos
 }
 
 func (f *fakeSlack) GetBotUserID(_ context.Context) (string, error) { return botUserID, nil }
+
+// fakeCanvas is one in-memory canvas: an ordered list of sections, each the
+// markdown it was written with. A section's id is its canvas id and index.
+type fakeCanvas struct {
+	sections []string
+}
+
+func (f *fakeSlack) CreateChannelCanvas(_ context.Context, channelID, markdown string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.channelCanvas[channelID]; ok {
+		return "", goerr.Wrap(slacksvc.ErrChannelCanvasExists, "create channel canvas",
+			goerr.V("channel_id", channelID))
+	}
+	f.seq++
+	id := fmt.Sprintf("F-EVAL-%d", f.seq)
+	f.channelCanvas[channelID] = id
+	f.canvases[id] = &fakeCanvas{sections: []string{markdown}}
+	return id, nil
+}
+
+func (f *fakeSlack) LookupCanvasSections(_ context.Context, canvasID, containsText string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.canvases[canvasID]
+	if !ok {
+		return nil, goerr.Wrap(slacksvc.ErrCanvasNotFound, "look up canvas sections",
+			goerr.V("canvas_id", canvasID))
+	}
+	var ids []string
+	for i, sec := range c.sections {
+		if strings.Contains(sec, containsText) {
+			ids = append(ids, fmt.Sprintf("%s#%d", canvasID, i))
+		}
+	}
+	return ids, nil
+}
+
+func (f *fakeSlack) EditCanvas(_ context.Context, canvasID string, change slacksvc.CanvasChange) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.canvases[canvasID]
+	if !ok {
+		return goerr.Wrap(slacksvc.ErrCanvasNotFound, "edit canvas", goerr.V("canvas_id", canvasID))
+	}
+	switch change.Operation {
+	case slacksvc.CanvasOpInsertAtEnd:
+		c.sections = append(c.sections, change.Markdown)
+	case slacksvc.CanvasOpReplace:
+		var i int
+		if _, err := fmt.Sscanf(strings.TrimPrefix(change.SectionID, canvasID+"#"), "%d", &i); err != nil || i < 0 || i >= len(c.sections) {
+			return goerr.New("unknown canvas section", goerr.V("section_id", change.SectionID))
+		}
+		c.sections[i] = change.Markdown
+	default:
+		return goerr.New("canvas operation is not simulated", goerr.V("operation", change.Operation))
+	}
+	return nil
+}
 
 func (f *fakeSlack) GetUserInfo(_ context.Context, userID string) (*slacksvc.User, error) {
 	return &slacksvc.User{ID: userID, Name: userID}, nil
@@ -119,7 +185,9 @@ func (f *fakeSlack) CreateChannel(_ context.Context, _ int64, caseName, _ string
 }
 
 func (f *fakeSlack) GetChannelInfo(_ context.Context, channelID string) (*slacksvc.ChannelInfo, error) {
-	return &slacksvc.ChannelInfo{ID: channelID, Name: channelID}, nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return &slacksvc.ChannelInfo{ID: channelID, Name: channelID, CanvasID: f.channelCanvas[channelID]}, nil
 }
 
 func (f *fakeSlack) RenameChannel(_ context.Context, _ string, _ int64, _, _ string) error {

@@ -84,6 +84,7 @@ Then start the server:
 
    - **Bot Token Scopes**:
      - `bookmarks:write` (to add bookmarks to case channels)
+     - `canvases:read` / `canvases:write` (optional — required only when a Job uses the `slack__update_case_canvas` agent tool; `canvases:write` creates the channel canvas and rewrites the bot's section, `canvases:read` finds that section. Re-install the app after adding these scopes.)
      - `channels:history` (to receive message events from public channels via Events API)
      - `channels:join` (optional — required only when a workspace sets `[slack] allow_existing_channel = true`; lets the bot join the existing public channel a new case is linked to. Re-install the app after adding this scope.)
      - `channels:manage` (to create, rename, and invite users to public channels)
@@ -859,6 +860,7 @@ This allows you to organize channels by different categories per workspace (e.g.
 For automatic channel creation and full Slack integration, the bot token must have the following scopes:
 
 - `bookmarks:write` - Add bookmarks to case channels
+- `canvases:read` / `canvases:write` - Find and rewrite the bot's section of a case channel's canvas (optional; only for the `slack__update_case_canvas` Job tool)
 - `channels:history` - Receive message events from public channels via Events API
 - `channels:join` - Join an existing public channel that a new case is linked to (optional; only with `[slack] allow_existing_channel`)
 - `channels:manage` - Create, rename, and invite users to public channels
@@ -1171,6 +1173,9 @@ These scopes are required for the Bot User OAuth Token (`xoxb-...`):
 | Scope | Slack API Method | Purpose | Code Location |
 |-------|-----------------|---------|---------------|
 | `bookmarks:write` | `bookmarks.add` | Add bookmarks to case channels | `pkg/service/slack/client.go` |
+| `canvases:read` | `canvases.sections.lookup` | Find the bot's section of a case channel's canvas (`slack__update_case_canvas`; optional) | `pkg/service/slack/canvas.go` |
+| `canvases:write` | `conversations.canvases.create` | Create a case channel's canvas when it has none (`slack__update_case_canvas`; optional) | `pkg/service/slack/canvas.go` |
+| `canvases:write` | `canvases.edit` | Append or replace the bot's section of a case channel's canvas (`slack__update_case_canvas`; optional) | `pkg/service/slack/canvas.go` |
 | `channels:history` | Events API | Receive `message.channels` events from public channels | Webhook handler |
 | `admin.conversations:write` (User token) | `admin.conversations.setTeams` | Connect channels across workspaces in Enterprise Grid (requires User OAuth Token, org-level only) | `pkg/service/slack/admin_client.go` |
 | `channels:join` | `conversations.join` | Make the bot a member of the existing public channel a new case is linked to (`[slack] allow_existing_channel`) | `pkg/service/slack/client.go` |

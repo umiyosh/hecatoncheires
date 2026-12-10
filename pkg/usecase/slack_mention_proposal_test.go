@@ -1809,3 +1809,15 @@ func TestMentionDraftUseCase_HandleAppMention_AttachmentOnlyMentionText(t *testi
 	}
 	gt.Bool(t, sawMentionBody).True()
 }
+
+func (*collectorOnlyMockSlack) CreateChannelCanvas(context.Context, string, string) (string, error) {
+	return "", nil
+}
+
+func (*collectorOnlyMockSlack) LookupCanvasSections(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+
+func (*collectorOnlyMockSlack) EditCanvas(context.Context, string, slacksvc.CanvasChange) error {
+	return nil
+}

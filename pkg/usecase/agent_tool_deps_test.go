@@ -29,7 +29,7 @@ type stubSlackService struct{ slacksvc.Service }
 // an unset struct field, so this test is the check.
 var knownToolDepFields = []string{
 	"Repo", "Registry",
-	"SlackBot", "SlackSearch", "SlackRetriever", "SlackPoster", "SlackLimits",
+	"SlackBot", "SlackSearch", "SlackRetriever", "SlackPoster", "CaseCanvas", "SlackLimits",
 	"NotionClient", "GitHubClient", "WebFetchClient", "JiraTools",
 	"ActionUC", "ActionStepUC", "CaseUC", "CaseRefUC",
 	"CaseMultiUC", "CaseMultiActionUC", "MemoUC",
@@ -58,7 +58,7 @@ func TestAgentToolDeps_PopulatesTheUnconditionalFields(t *testing.T) {
 	deps := uc.AgentToolDeps()
 	v := reflect.ValueOf(deps)
 	unconditional := []string{
-		"Repo", "Registry", "SlackBot", "SlackPoster",
+		"Repo", "Registry", "SlackBot", "SlackPoster", "CaseCanvas",
 		"ActionUC", "ActionStepUC", "CaseUC", "CaseRefUC",
 		"CaseMultiUC", "CaseMultiActionUC", "MemoUC",
 		"KnowledgeAccessor", "KnowledgeMutator",
@@ -85,6 +85,10 @@ func TestAgentToolDeps_SlackPosterFollowsTheSlackService(t *testing.T) {
 
 	withoutSlack := usecase.New(memory.New(), model.NewWorkspaceRegistry())
 	gt.Value(t, withoutSlack.AgentToolDeps().SlackPoster).Nil()
+	// The canvas writer follows the same rule: no Slack, no
+	// slack__update_case_canvas.
+	gt.Value(t, withSlack.AgentToolDeps().CaseCanvas).NotNil()
+	gt.Value(t, withoutSlack.AgentToolDeps().CaseCanvas).Nil()
 }
 
 // The Slack read tools' size bounds must reach the tool factory unchanged. They
@@ -112,4 +116,11 @@ func TestAgentToolDeps_CarriesTheSlackToolLimits(t *testing.T) {
 func TestNewSlackPoster_NilServiceYieldsNilInterface(t *testing.T) {
 	gt.Value(t, usecase.NewSlackPoster(nil)).Nil()
 	gt.Value(t, usecase.NewSlackPoster(&stubSlackService{})).NotNil()
+}
+
+func TestNewCaseCanvas_NilDependencyYieldsNilInterface(t *testing.T) {
+	cases := usecase.NewCaseUseCase(memory.New(), model.NewWorkspaceRegistry(), nil, nil, "")
+	gt.Value(t, usecase.NewCaseCanvas(nil, cases)).Nil()
+	gt.Value(t, usecase.NewCaseCanvas(&stubSlackService{}, nil)).Nil()
+	gt.Value(t, usecase.NewCaseCanvas(&stubSlackService{}, cases)).NotNil()
 }

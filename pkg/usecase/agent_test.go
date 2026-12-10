@@ -1566,3 +1566,27 @@ func TestPostProgressAck(t *testing.T) {
 		gt.Value(t, usecase.PostProgressAckForTest(uc, ctx, "C-PROGRESS", "1700000000.000001")).Equal("")
 	})
 }
+
+func (*agentTestSlackService) CreateChannelCanvas(context.Context, string, string) (string, error) {
+	return "", nil
+}
+
+func (*agentTestSlackService) LookupCanvasSections(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+
+func (*agentTestSlackService) EditCanvas(context.Context, string, slack.CanvasChange) error {
+	return nil
+}
+
+func (*progressCapture) CreateChannelCanvas(context.Context, string, string) (string, error) {
+	return "", nil
+}
+
+func (*progressCapture) LookupCanvasSections(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+
+func (*progressCapture) EditCanvas(context.Context, string, slack.CanvasChange) error {
+	return nil
+}

@@ -9,6 +9,7 @@ import (
 	agentkernel "github.com/m-mizutani/hecatoncheires/pkg/agent/kernel"
 	notiontool "github.com/m-mizutani/hecatoncheires/pkg/agent/tool/notion"
 	slacktool "github.com/m-mizutani/hecatoncheires/pkg/agent/tool/slack"
+	"github.com/m-mizutani/hecatoncheires/pkg/agent/tool/slackpost"
 	"github.com/m-mizutani/hecatoncheires/pkg/cli/config"
 	httpctrl "github.com/m-mizutani/hecatoncheires/pkg/controller/http"
 	"github.com/m-mizutani/hecatoncheires/pkg/domain/model"
@@ -44,6 +45,7 @@ type JobReadToolDepsForTest struct {
 	Retriever slacktool.MessageRetriever
 	Notion    notiontool.Client
 	Jira      []gollem.Tool
+	Canvas    slackpost.CaseCanvas
 }
 
 // BuildJobToolsWithReadDepsForTest exposes buildJobTools with the read-only
@@ -58,7 +60,7 @@ func BuildJobToolsWithReadDepsForTest(deps JobReadToolDepsForTest, c *model.Case
 		SlackRetriever: deps.Retriever,
 		NotionTool:     deps.Notion,
 		JiraTools:      deps.Jira,
-	}, jobToolAdapters{}, c, ws)
+	}, jobToolAdapters{caseCanvas: deps.Canvas}, c, ws)
 }
 
 // TickIntegrationConfigsForTest exposes the sweep's integration configuration

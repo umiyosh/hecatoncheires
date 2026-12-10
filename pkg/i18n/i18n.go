@@ -312,6 +312,12 @@ const (
 	MsgCaseChangeArchived           // ":file_cabinet: %s archived this case"
 	MsgCaseChangeUnarchived         // ":outbox_tray: %s unarchived this case"
 
+	// MsgCaseCanvasBotHeading opens the section of a case channel's canvas
+	// that the slack__update_case_canvas tool rewrites. The tool finds its
+	// section by this text, in every language, so a change to it orphans the
+	// sections already written under the old wording.
+	MsgCaseCanvasBotHeading
+
 	msgKeyCount // sentinel for validation
 )
 

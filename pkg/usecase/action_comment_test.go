@@ -834,3 +834,27 @@ func TestActionCommentUseCase_ThreadModeCaseNotifiesInTheCaseThread(t *testing.T
 		"📌 *<%s|Sample action>*\n:speech_balloon: <@UAUTHOR> commented: <%s?comment=%s|Open comment>\n> Example comment",
 		actionURL, actionURL, comment.ID))
 }
+
+func (*commentSlackFake) CreateChannelCanvas(context.Context, string, string) (string, error) {
+	return "", nil
+}
+
+func (*commentSlackFake) LookupCanvasSections(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+
+func (*commentSlackFake) EditCanvas(context.Context, string, slacksvc.CanvasChange) error {
+	return nil
+}
+
+func (*threadModeSlackFake) CreateChannelCanvas(context.Context, string, string) (string, error) {
+	return "", nil
+}
+
+func (*threadModeSlackFake) LookupCanvasSections(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+
+func (*threadModeSlackFake) EditCanvas(context.Context, string, slacksvc.CanvasChange) error {
+	return nil
+}

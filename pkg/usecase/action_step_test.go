@@ -530,3 +530,15 @@ func TestActionStepUseCase_ThreadModeCaseNotifiesInTheCaseThread(t *testing.T) {
 	assertQuietCaseThreadReply(t, fake.threadCalls[0])
 	gt.Value(t, fake.threadCalls[0].text).Equal("📌 *Sample action*\n:heavy_plus_sign: <@UDOER> added step \"Example step\"")
 }
+
+func (*stepSlackFake) CreateChannelCanvas(context.Context, string, string) (string, error) {
+	return "", nil
+}
+
+func (*stepSlackFake) LookupCanvasSections(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+
+func (*stepSlackFake) EditCanvas(context.Context, string, slacksvc.CanvasChange) error {
+	return nil
+}
