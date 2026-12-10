@@ -765,6 +765,9 @@ channel_prefix = "risk"
 | `workspace_channel` | string | No | — | **Channel mode only.** A workspace-level shared channel ID (e.g. `C0123456789`) where the cross-case **workspace agent** runs. Parallels `channel` (the thread-mode monitored channel) but is a distinct role. Must be **unique across workspaces** (and must not collide with any workspace's monitored `channel`). Setting it in thread mode is a config error — there the monitored channel already hosts the agent. The bot must be a member. See [Workspace agent](#workspace-agent). |
 | `allow_existing_channel` | bool | No | `false` | **Channel mode only.** When `true`, the Web case-creation form lets the user link the new case to an existing Slack channel instead of creating one. Ignored in thread mode (startup warning). Requires the `channels:join` bot scope. See [Linking an existing channel](#linking-an-existing-channel). |
 | `mention_bots` | array of strings | No | `[]` | **Channel mode only.** Slack bot ids (`B…`) of the apps — a Slack Workflow, an integration bot — whose @mention in a Case channel the agent answers. Such a post names no Slack user, so the turn acts as the Case channel itself: it may read and change that Case (even a private one) and public Cases, and no other private Case. A mention from an app not listed here is ignored, and its bot id is written to the log (`ignoring a case-channel mention from an app not listed in [slack] mention_bots`, field `bot_id`) so you can find the id to add. An entry that is not a bot id (an app id `A…`, a bot user id `U…`, a display name) is a config error. Ignored in thread mode (startup warning). |
+| `create_on_invite` | bool | No | `false` | **Channel mode only.** When `true`, inviting the bot to a public channel whose name matches `invite_channel_pattern` creates a Case linked to that channel. Requires `invite_channel_pattern`; setting it in thread mode is a config error. See [Creating a case when the bot is invited](#creating-a-case-when-the-bot-is-invited). |
+| `invite_channel_pattern` | string | Conditional | — | **Required when `create_on_invite = true`**, and a config error without it. An RE2 regular expression matched against the channel name (without `#`). Each named capture group (`(?P<id>...)`) fills the case field with that id, which must be a `text`, `number` or `select` field of this workspace. |
+| `invite_bots` | array of strings | No | `[]` | Slack bot ids (`B…`) of the apps — an integration that opens a channel and then invites the bot — whose invitation creates a Case under `create_on_invite`. An invitation by an app not listed here is ignored, and its bot id is written to the log (`ignoring an invitation by an app not listed in [slack] invite_bots`, field `bot_id`). An entry that is not a bot id, or setting it without `create_on_invite`, is a config error. |
 
 When a case is created (channel mode), Hecatoncheires can automatically create a Slack channel with the naming pattern: `{channel_prefix}-{case_number}`.
 
@@ -823,6 +826,66 @@ the workspace is in channel mode and the server has Slack configured.
 - Messages posted to the channel before it was linked are not imported.
 
 Turning the setting off later does not affect cases already linked.
+
+### Creating a case when the bot is invited
+
+With `create_on_invite = true`, a channel becomes a Case when the bot is
+invited to it. This suits channels another tool creates — an incident
+management tool that opens one channel per incident and invites the bot, for
+example — where the channel itself is the record that a Case should follow.
+
+```toml
+[slack]
+create_on_invite = true
+invite_channel_pattern = '^inc-(?P<incident_number>[0-9]+)-(?P<product>[a-z]+)(?:-.*)?$'
+invite_bots = ["B0123456789"]
+```
+
+With this pattern, inviting the bot to `inc-123-db-outage` creates a Case titled
+`inc-123-db-outage` with the `incident_number` field set to `123` and the
+`product` field set to `db`.
+
+- **What starts it.** Only a `member_joined_channel` event in which the bot
+  itself joined *and* someone invited it. A join with no inviter — the bot
+  joining by itself, as [Linking an existing channel](#linking-an-existing-channel)
+  does — creates nothing here. Other members joining create nothing.
+- **Which channels.** Public, unarchived channels of this Slack workspace only.
+  A private channel, an archived channel, a channel shared with another
+  organization (Slack Connect, whose members the workspace's `[authz]` policy
+  does not speak for), every workspace's monitored `channel` and
+  `workspace_channel`, and a name the pattern does not match are ignored.
+- **Which workspace.** The first workspace, in the order the configuration
+  files are loaded, whose pattern matches the name. Keep the patterns of
+  different workspaces disjoint.
+- **One case per channel.** A channel already linked to a Case in any
+  workspace creates nothing, so a redelivered event or the bot being removed
+  and invited again does not add a second Case. Two deliveries of the same
+  event at almost the same moment can both pass this check; this is not
+  detected or repaired.
+- **Field values.** A captured `number` value must parse as a number, and a
+  captured `select` value must be one of the field's option ids; otherwise the
+  Case is not created and the error is reported. A named group that captured
+  nothing is left unset. A `required` field the pattern does not fill makes
+  every such Case fail to be created, so do not combine the two.
+- **Reporter.** The person who invited the bot becomes the reporter, and must be
+  allowed into the workspace by its [`[authz]` policy](#authorization-section-authz);
+  a denied person gets the usual denial message and no Case is created. An
+  invitation by an app (an integration that creates the channel and then
+  invites this bot) names no person, so only `invite_bots` can authorize it:
+  an app listed there creates the Case **without a reporter**, and any other
+  app's invitation is ignored.
+- **What happens next.** The same as for a Case linked to an existing channel:
+  `[slack.invite]` members and assignees are invited, the bookmark and
+  `welcome_messages` are posted, members are synced, and Jobs subscribed to
+  `events.case` with `on = "created"` run.
+- **Renaming.** Changing the title of such a Case does **not** rename the
+  channel; the other tool that named the channel keeps owning its name.
+- **Scopes.** No scope beyond those channel mode already needs: the
+  `member_joined_channel` event (`channels:read`), `conversations.info`
+  (`channels:read`) and `users.info` (`users:read`, which also tells a person
+  from an app and gives the app's bot id).
+
+Turning the setting off later does not affect Cases already created.
 
 ### Workspace agent
 

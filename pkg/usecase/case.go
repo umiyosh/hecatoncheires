@@ -663,7 +663,7 @@ func (uc *CaseUseCase) CreateCase(ctx context.Context, workspaceID string, title
 	}
 	return uc.openInWorkspaceMode(ctx, workspaceID, isPrivate, openProducers{
 		Channel: func(ctx context.Context, entry *model.WorkspaceEntry) (*model.Case, error) {
-			return uc.createChannelModeCase(ctx, workspaceID, entry, title, description, assigneeIDs, fieldValues, isPrivate, isTest, sourceTeamID, requestKey, "", o.dueDate)
+			return uc.createChannelModeCase(ctx, workspaceID, entry, title, description, assigneeIDs, fieldValues, isPrivate, isTest, sourceTeamID, requestKey, "", o.dueDate, false)
 		},
 		// Thread-mode cases carry only title / description / fields (+ requestKey
 		// for dedup); the caller's assigneeIDs / isTest / sourceTeamID are
@@ -679,7 +679,7 @@ func (uc *CaseUseCase) CreateCase(ctx context.Context, workspaceID string, title
 // CreateCase so the channel form is one named producer behind the shared funnel.
 // existingSlackChannelID is passed through to activateChannelModeCase; empty
 // creates a new channel.
-func (uc *CaseUseCase) createChannelModeCase(ctx context.Context, workspaceID string, entry *model.WorkspaceEntry, title, description string, assigneeIDs []string, fieldValues map[string]model.FieldValue, isPrivate bool, isTest bool, sourceTeamID string, requestKey string, existingSlackChannelID string, dueDate *time.Time) (*model.Case, error) {
+func (uc *CaseUseCase) createChannelModeCase(ctx context.Context, workspaceID string, entry *model.WorkspaceEntry, title, description string, assigneeIDs []string, fieldValues map[string]model.FieldValue, isPrivate bool, isTest bool, sourceTeamID string, requestKey string, existingSlackChannelID string, dueDate *time.Time, imported bool) (*model.Case, error) {
 	created, err := uc.persistCase(ctx, workspaceID, persistCaseInput{
 		DueDate:     dueDate,
 		Title:       title,
@@ -690,6 +690,8 @@ func (uc *CaseUseCase) createChannelModeCase(ctx context.Context, workspaceID st
 		IsTest:      isTest,
 		FieldValues: fieldValues,
 		RequestKey:  requestKey,
+
+		SlackChannelImported: imported,
 	})
 	if err != nil {
 		return nil, err
@@ -850,6 +852,9 @@ type persistCaseInput struct {
 	FieldValues map[string]model.FieldValue
 	RequestKey  string
 	DueDate     *time.Time
+	// SlackChannelImported marks a Case created for a channel the bot was
+	// invited to (model.Case.SlackChannelImported).
+	SlackChannelImported bool
 }
 
 // persistCase performs request-key deduplication, field validation, and
@@ -929,8 +934,11 @@ func (uc *CaseUseCase) persistCase(ctx context.Context, workspaceID string, in p
 		FieldValues: in.FieldValues,
 		RequestKey:  in.RequestKey,
 		DueDate:     in.DueDate,
-		CreatedAt:   now,
-		UpdatedAt:   now,
+
+		SlackChannelImported: in.SlackChannelImported,
+
+		CreatedAt: now,
+		UpdatedAt: now,
 	}
 
 	created, err := uc.repo.Case().Create(ctx, workspaceID, caseModel)
@@ -1220,7 +1228,11 @@ func (uc *CaseUseCase) UpdateCase(ctx context.Context, workspaceID string, id in
 	// channel that hosts many threads, and renaming it would rename that shared
 	// channel out from under every other thread (and fails with not_authorized
 	// in practice). Skip the rename entirely for thread-mode Cases.
-	if patch.Title != nil && uc.slackService != nil && !existingCase.IsThreadBound() && existingCase.SlackChannelID != "" && existingCase.Title != *patch.Title {
+	//
+	// A Case created for a channel the bot was invited to
+	// (SlackChannelImported) does not own the channel's name either: another
+	// app created the channel and names it, so its title changes freely.
+	if patch.Title != nil && uc.slackService != nil && !existingCase.IsThreadBound() && !existingCase.SlackChannelImported && existingCase.SlackChannelID != "" && existingCase.Title != *patch.Title {
 		prefix := uc.slackChannelPrefixForWorkspace(workspaceID)
 		if err := uc.slackService.RenameChannel(ctx, existingCase.SlackChannelID, id, *patch.Title, prefix); err != nil {
 			return nil, goerr.Wrap(err, "failed to rename Slack channel",

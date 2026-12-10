@@ -683,6 +683,42 @@ func runCaseRepositoryTest(t *testing.T, newRepo func(t *testing.T) interfaces.R
 		gt.Bool(t, retrieved.IsThreadBound()).True()
 	})
 
+	t.Run("SlackChannelImported round-trips and lets a channel-mode case have no reporter", func(t *testing.T) {
+		// A Case created on an integration bot's invite has no reporter and
+		// must keep the flag through Create, Get and Update: dropping it would
+		// both reject the Create and let a later title change rename a
+		// channel the application does not own.
+		repo := newRepo(t)
+		wsID := fmt.Sprintf("ws-%d", time.Now().UnixNano())
+		ctx := context.Background()
+
+		channelID := fmt.Sprintf("C-INC-%d", time.Now().UnixNano())
+		created, err := repo.Case().Create(ctx, wsID, &model.Case{
+			CreatedAt:            time.Now().UTC(),
+			UpdatedAt:            time.Now().UTC(),
+			Title:                "inc-123-db-outage",
+			Status:               types.CaseStatusOpen,
+			SlackChannelID:       channelID,
+			SlackChannelImported: true,
+		})
+		gt.NoError(t, err).Required()
+		gt.Bool(t, created.SlackChannelImported).True()
+
+		retrieved, err := repo.Case().Get(ctx, wsID, created.ID)
+		gt.NoError(t, err).Required()
+		gt.Bool(t, retrieved.SlackChannelImported).True()
+		gt.Value(t, retrieved.ReporterID).Equal("")
+		gt.Value(t, retrieved.SlackChannelID).Equal(channelID)
+
+		retrieved.Title = "Database outage"
+		_, err = repo.Case().Update(ctx, wsID, retrieved)
+		gt.NoError(t, err).Required()
+		reRetrieved, err := repo.Case().Get(ctx, wsID, created.ID)
+		gt.NoError(t, err).Required()
+		gt.Bool(t, reRetrieved.SlackChannelImported).True()
+		gt.Value(t, reRetrieved.Title).Equal("Database outage")
+	})
+
 	t.Run("channel-mode case still requires a reporter", func(t *testing.T) {
 		repo := newRepo(t)
 		wsID := fmt.Sprintf("ws-%d", time.Now().UnixNano())

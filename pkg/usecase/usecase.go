@@ -363,6 +363,7 @@ func New(repo interfaces.Repository, registry *model.WorkspaceRegistry, opts ...
 	}
 	uc.Slack = NewSlackUseCases(repo, registry, uc.Agent, uc.MentionProposal, uc.slackService)
 	uc.Slack.workspaceAccess = uc.WorkspaceAccess
+	uc.Slack.cases = uc.Case
 
 	// Dashboard is built last so it sees option-set values (stale threshold,
 	// greeting LLM). The greeting uses a dedicated client when configured,

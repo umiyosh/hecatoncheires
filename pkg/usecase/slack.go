@@ -24,6 +24,9 @@ type SlackUseCases struct {
 	slackService    slacksvc.Service
 	mentionProposal *MentionProposalUseCase
 	workspaceAccess interfaces.WorkspaceAuthorizer
+	// cases creates a Case for a channel the bot is invited to ([slack]
+	// create_on_invite). Nil leaves invitations to the member sync alone.
+	cases *CaseUseCase
 }
 
 // NewSlackUseCases creates a new SlackUseCases instance. agent and
@@ -525,14 +528,18 @@ func (uc *SlackUseCases) isThreadCaseCreationTrigger(ctx context.Context, ev *sl
 
 // handleMembershipEvent processes member_joined_channel / member_left_channel events.
 // It syncs the full channel member list from Slack API for the affected case (if any).
+// When no case has the channel and the joining member is the bot itself, it
+// may create one instead (createCaseOnInvite).
 func (uc *SlackUseCases) handleMembershipEvent(ctx context.Context, event *slackevents.EventsAPIEvent) error {
 	logger := logging.From(ctx)
 
 	// Extract channel ID from the event data
 	var channelID string
+	var joined *slackevents.MemberJoinedChannelEvent
 	switch data := event.InnerEvent.Data.(type) {
 	case *slackevents.MemberJoinedChannelEvent:
 		channelID = data.Channel
+		joined = data
 	case *slackevents.MemberLeftChannelEvent:
 		channelID = data.Channel
 	default:
@@ -577,6 +584,9 @@ func (uc *SlackUseCases) handleMembershipEvent(ctx context.Context, event *slack
 		return nil
 	}
 
+	if joined != nil {
+		return uc.createCaseOnInvite(ctx, joined)
+	}
 	return nil
 }
 

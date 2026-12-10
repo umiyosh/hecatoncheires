@@ -316,6 +316,8 @@ Under **Subscribe to bot events**, add the events you want to receive:
 
 The `member_joined_channel` and `member_left_channel` events are required for **Private Case** access control. When these events fire, the application automatically syncs the channel member list to the associated case, keeping access permissions up to date.
 
+`member_joined_channel` also drives `[slack] create_on_invite`: when the bot itself is invited to a public channel whose name matches the workspace's `invite_channel_pattern`, a Case is created for that channel. See [Configuration → Creating a case when the bot is invited](configuration.md#creating-a-case-when-the-bot-is-invited).
+
 **Reaction trigger event** (only when a thread-mode workspace sets `[slack] reaction`):
 
 | Event | Description | Required Bot Scope |
@@ -380,7 +382,7 @@ Currently supported event types:
 
 - `message` - Regular channel messages
 - `app_mention` - When someone @mentions your app
-- `member_joined_channel` - When a user joins a channel (triggers channel member sync for private cases)
+- `member_joined_channel` - When a user joins a channel (triggers channel member sync for private cases, and creates a Case when the bot is invited to a matching channel with `[slack] create_on_invite`)
 - `member_left_channel` - When a user leaves a channel (triggers channel member sync for private cases)
 
 Messages are stored with:

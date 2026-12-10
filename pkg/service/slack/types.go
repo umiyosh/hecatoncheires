@@ -278,4 +278,7 @@ type User struct {
 	// returns such users, so they are always false in its results.
 	IsBot   bool
 	Deleted bool
+	// BotID is the bot id (B...) of the app a bot user belongs to; empty for
+	// a person. Populated by GetUserInfo only.
+	BotID string
 }

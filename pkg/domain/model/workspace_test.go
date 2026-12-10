@@ -380,6 +380,20 @@ func TestWorkspaceEntry_AllowsMentionBot(t *testing.T) {
 	gt.Bool(t, nilEntry.AllowsMentionBot("B0WORKFLOW1")).False()
 }
 
+func TestWorkspaceEntry_AllowsInviteBot(t *testing.T) {
+	entry := &model.WorkspaceEntry{
+		Workspace:          model.Workspace{ID: "ws-1"},
+		MentionBotIDs:      []string{"B0WORKFLOW1"},
+		CaseOnInviteBotIDs: []string{"B0INTEGRATE2"},
+	}
+	gt.Bool(t, entry.AllowsInviteBot("B0INTEGRATE2")).True()
+	gt.Bool(t, entry.AllowsInviteBot("B0WORKFLOW1")).False()
+	gt.Bool(t, entry.AllowsInviteBot("")).False()
+
+	var nilEntry *model.WorkspaceEntry
+	gt.Bool(t, nilEntry.AllowsInviteBot("B0INTEGRATE2")).False()
+}
+
 func TestWorkspaceEntry_ActionsEnabled(t *testing.T) {
 	var unregistered *model.WorkspaceEntry
 	gt.Bool(t, unregistered.ActionsEnabled()).True()

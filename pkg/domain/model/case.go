@@ -61,6 +61,12 @@ type Case struct {
 	// via SyncLifecycleFromBoardStatus (closed status id => CLOSED).
 	BoardStatus string
 
+	// SlackChannelImported marks a channel-mode Case created because the bot
+	// was invited to a channel that already existed ([slack] create_on_invite).
+	// The channel's name then belongs to whoever created the channel, so a
+	// title change does not rename it.
+	SlackChannelImported bool
+
 	IsPrivate      bool                  // Private mode flag
 	IsTest         bool                  // Marks a case filed for testing/verification, distinguished from production cases
 	ChannelUserIDs []string              // Slack User IDs of channel members (synced for all cases)
@@ -190,13 +196,19 @@ func (c *Case) Validate() error {
 // at the persistence boundary. Thread-mode cases (SlackThreadTS set) are
 // exempt — a channel-root intake post relayed by an integration bot may name no
 // human, so an empty ReporterID is allowed (it is best-effort resolved from the
-// post body; see usecase.HandleThreadCaseCreation). Repositories MUST call this
+// post body; see usecase.HandleThreadCaseCreation). So are Cases created from a
+// channel an integration bot invited the bot to (SlackChannelImported), for
+// the same reason. Repositories MUST call this
 // instead of Validate for Create operations.
 func (c *Case) ValidateNew() error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
-	if c.SlackThreadTS == "" && c.ReporterID == "" {
+	// Scoped exception: a Case created because an integration bot invited
+	// the bot to its channel ([slack] create_on_invite) has no human to name.
+	// When a person did the inviting, that person is the reporter; only the
+	// bot-invited Case reaches here with an empty one.
+	if c.SlackThreadTS == "" && c.ReporterID == "" && !c.SlackChannelImported {
 		return goerr.Wrap(ErrCaseMissingReporter,
 			"channel-mode case is missing ReporterID",
 			goerr.V("title", c.Title),

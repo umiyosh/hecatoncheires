@@ -103,7 +103,7 @@ func (uc *CaseUseCase) createCaseInExistingSlackChannel(ctx context.Context, wor
 	if err != nil {
 		return nil, err
 	}
-	return uc.createChannelModeCase(ctx, workspaceID, entry, title, description, assigneeIDs, fieldValues, info.IsPrivate, isTest, sourceTeamID, requestKey, channelID, dueDate)
+	return uc.createChannelModeCase(ctx, workspaceID, entry, title, description, assigneeIDs, fieldValues, info.IsPrivate, isTest, sourceTeamID, requestKey, channelID, dueDate, false)
 }
 
 // validateExistingSlackChannel checks that channelID can become a case channel

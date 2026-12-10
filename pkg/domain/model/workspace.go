@@ -1,6 +1,7 @@
 package model
 
 import (
+	"regexp"
 	"slices"
 
 	"github.com/m-mizutani/goerr/v2"
@@ -115,6 +116,26 @@ type WorkspaceEntry struct {
 	// here may start one. Channel mode only; always empty for a thread-mode
 	// workspace.
 	MentionBotIDs []string
+	// CaseOnInvitePattern is [slack] invite_channel_pattern: when non-nil,
+	// the bot's own invitation to a public channel whose name matches it
+	// creates a Case for that channel, and each named group fills the Case
+	// field of the same id. Nil when [slack] create_on_invite is off; always
+	// nil for a thread-mode workspace.
+	CaseOnInvitePattern *regexp.Regexp
+	// CaseOnInviteBotIDs are the Slack bot ids ([slack] invite_bots) of the
+	// apps whose invitation of the bot creates a Case under
+	// CaseOnInvitePattern. Such an invitation names no person, so nothing else
+	// authorizes it: an app not listed here is ignored.
+	CaseOnInviteBotIDs []string
+}
+
+// AllowsInviteBot reports whether an invitation of the bot by the app with
+// Slack bot id botID may create a Case in this workspace.
+func (e *WorkspaceEntry) AllowsInviteBot(botID string) bool {
+	if e == nil || botID == "" {
+		return false
+	}
+	return slices.Contains(e.CaseOnInviteBotIDs, botID)
 }
 
 // AllowsMentionBot reports whether an @mention posted by the app with Slack

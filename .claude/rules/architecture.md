@@ -218,7 +218,10 @@ impossible:
   created by an integration bot's channel-root intake post that
   names no human, so an empty `ReporterID` is a legitimate state
   there; the GraphQL `reporter` field is nullable and resolves to
-  null. A relaxation like this must be narrowly scoped and the
+  null. The same holds for a channel-mode Case created because an
+  integration bot listed in `[slack] invite_bots` invited this bot
+  to the channel it opened (`[slack] create_on_invite`, marked
+  `SlackChannelImported`): no human is named there either. A relaxation like this must be narrowly scoped and the
   reason recorded at the check, never a blanket removal.
 - **Every persisted model needs a repository-level round-trip test
   that creates with all fields populated and reads each one back

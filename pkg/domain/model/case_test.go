@@ -339,6 +339,17 @@ func TestCase_ValidateNew(t *testing.T) {
 		gt.NoError(t, c.ValidateNew())
 	})
 
+	t.Run("channel-mode case imported on an integration bot's invite passes without ReporterID", func(t *testing.T) {
+		// The bot was invited to a channel an integration bot created; no
+		// person is there to name.
+		c := &model.Case{
+			Title:                "inc-123-db-outage",
+			SlackChannelID:       "C-INC-123",
+			SlackChannelImported: true,
+		}
+		gt.NoError(t, c.ValidateNew())
+	})
+
 	t.Run("thread-mode case with ReporterID passes ValidateNew", func(t *testing.T) {
 		c := &model.Case{
 			Title:          "Thread case with reporter",

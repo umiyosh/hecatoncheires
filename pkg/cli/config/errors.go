@@ -70,6 +70,25 @@ var (
 	// ErrInvalidMentionBot is returned when an entry of [slack] mention_bots is
 	// not a Slack bot id (e.g. an app id or a bot user id).
 	ErrInvalidMentionBot = goerr.New("invalid Slack bot id in mention_bots")
+	// ErrMissingInviteChannelPattern is returned when [slack] create_on_invite
+	// is set without invite_channel_pattern: every channel the bot is invited
+	// to would otherwise become a Case.
+	ErrMissingInviteChannelPattern = goerr.New("[slack] create_on_invite requires invite_channel_pattern")
+	// ErrInviteChannelPatternWithoutCreate is returned when [slack]
+	// invite_channel_pattern is set while create_on_invite is off, a pattern
+	// that would silently do nothing.
+	ErrInviteChannelPatternWithoutCreate = goerr.New("[slack] invite_channel_pattern requires create_on_invite")
+	// ErrCreateOnInviteRequiresChannelMode is returned when [slack]
+	// create_on_invite is set on a thread-mode workspace, whose Cases do not
+	// own a channel.
+	ErrCreateOnInviteRequiresChannelMode = goerr.New("[slack] create_on_invite requires channel mode")
+	// ErrInvalidInviteChannelPattern is returned when [slack]
+	// invite_channel_pattern does not compile, or a named group in it does not
+	// name a text, number or select case field.
+	ErrInvalidInviteChannelPattern = goerr.New("invalid [slack] invite_channel_pattern")
+	// ErrInvalidInviteBot is returned when [slack] invite_bots holds an entry
+	// that is not a Slack bot id, or is set without create_on_invite.
+	ErrInvalidInviteBot = goerr.New("invalid [slack] invite_bots")
 	// ErrInvalidWorkspaceChannel is returned when [slack] workspace_channel is not
 	// a Slack channel ID (e.g. a channel name).
 	ErrInvalidWorkspaceChannel = goerr.New("invalid Slack workspace_channel ID")

@@ -308,6 +308,7 @@ func (c *client) GetUserInfo(ctx context.Context, userID string) (*User, error) 
 		Locale:   user.Locale,
 		IsBot:    user.IsBot,
 		Deleted:  user.Deleted,
+		BotID:    user.Profile.BotID,
 	}, nil
 }
 

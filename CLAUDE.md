@@ -401,7 +401,10 @@ The shortlist:
   inject the reporter fails loudly at the first write. (Scoped
   exception: `Case.ValidateNew` requires `ReporterID` only for
   channel-mode Cases; thread-mode Cases created from a bot intake
-  post that names no human may have an empty reporter. Keep such
+  post that names no human may have an empty reporter, and so may a
+  channel-mode Case created because an integration bot listed in
+  `[slack] invite_bots` invited the bot to its channel
+  (`SlackChannelImported`). Keep such
   relaxations narrowly scoped and documented at the check.)
 
 ### Repository Tests

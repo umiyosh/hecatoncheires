@@ -175,6 +175,17 @@ type SlackSection struct {
 	// case channel itself and may change that case; an app not listed here is
 	// ignored. Channel mode only; ignored (with a warning) in thread mode.
 	MentionBots []string `toml:"mention_bots"`
+	// CreateOnInvite makes the bot's own invitation to a public channel whose
+	// name matches InviteChannelPattern create a Case for that channel.
+	// Channel mode only.
+	CreateOnInvite bool `toml:"create_on_invite"`
+	// InviteChannelPattern is the RE2 expression a channel name must match for
+	// CreateOnInvite. Its named groups fill the Case fields of the same id.
+	InviteChannelPattern string `toml:"invite_channel_pattern"`
+	// InviteBots lists the Slack bot ids (B...) of the apps whose invitation
+	// of the bot creates a Case under CreateOnInvite. An invitation from any
+	// other app is ignored; a person's invitation is checked by [authz].
+	InviteBots []string `toml:"invite_bots"`
 }
 
 // WorkspaceAgentSection represents the [slack.workspace_agent] subsection: the
@@ -443,6 +454,11 @@ type WorkspaceConfig struct {
 	// MentionBotIDs is [slack] mention_bots; always empty for a thread-mode
 	// workspace.
 	MentionBotIDs []string
+	// CaseOnInvitePattern is [slack] invite_channel_pattern compiled; nil when
+	// [slack] create_on_invite is off.
+	CaseOnInvitePattern *regexp.Regexp
+	// CaseOnInviteBotIDs is [slack] invite_bots.
+	CaseOnInviteBotIDs []string
 }
 
 // Labels represents entity display labels
@@ -683,6 +699,10 @@ func (a *AppConfig) Validate() error {
 	}
 
 	if err := a.validateMentionBots(); err != nil {
+		return err
+	}
+
+	if _, err := a.resolveCaseOnInvite(); err != nil {
 		return err
 	}
 
@@ -1164,6 +1184,13 @@ func parseWorkspaceConfig(src WorkspaceConfigSource) (*WorkspaceConfig, error) {
 			goerr.V("max", model.AgentAdditionalPromptMaxLen))
 	}
 
+	// Validate() already checked the section; this only compiles it again for
+	// the registry.
+	caseOnInvitePattern, err := appCfg.resolveCaseOnInvite()
+	if err != nil {
+		return nil, goerr.Wrap(err, "invalid [slack] create_on_invite", goerr.V(ConfigPathKey, path))
+	}
+
 	// Warn about channel-mode-only settings supplied to a thread-mode workspace
 	// (and vice versa) so operators notice ignored configuration at startup.
 	if caseMode.IsThread() {
@@ -1239,6 +1266,8 @@ func parseWorkspaceConfig(src WorkspaceConfigSource) (*WorkspaceConfig, error) {
 		// A thread-mode case has no channel of its own to link.
 		AllowExistingSlackChannel: appCfg.Slack.AllowExistingChannel && !caseMode.IsThread(),
 		MentionBotIDs:             mentionBotIDs(appCfg.Slack.MentionBots, caseMode),
+		CaseOnInvitePattern:       caseOnInvitePattern,
+		CaseOnInviteBotIDs:        slices.Clone(appCfg.Slack.InviteBots),
 	}, nil
 }
 
@@ -1332,6 +1361,8 @@ func BuildWorkspaceRegistry(workspaceConfigs []*WorkspaceConfig) *model.Workspac
 
 			AllowExistingSlackChannel: wc.AllowExistingSlackChannel,
 			MentionBotIDs:             wc.MentionBotIDs,
+			CaseOnInvitePattern:       wc.CaseOnInvitePattern,
+			CaseOnInviteBotIDs:        wc.CaseOnInviteBotIDs,
 		})
 	}
 

@@ -485,6 +485,14 @@ They are **not detected** — which is different from not implemented:
   the existing-channel picker stores (`slackMemberChannels`) are not checked:
   they hold what Slack returned, no configuration value, and the picker
   refetches a list older than 10 minutes.
+- **`[slack] create_on_invite`, `invite_channel_pattern` and `invite_bots`.**
+  They are read only when the bot is invited; the field values the pattern
+  captured are stored as ordinary field values and are checked like any other. The
+  `SlackChannelImported` flag a Case created this way carries records how the
+  channel was obtained, not a configuration value, so turning the setting off
+  or changing the pattern or the listed apps leaves those Cases consistent. A
+  channel-mode Case with no reporter is not reported either: it is the expected
+  state of a Case created on an `invite_bots` app's invitation.
 - **A Case due date stored while `[case] due_date` is off.** Turning the
   option off keeps the due dates already stored: the case detail page and the
   agent prompts still show them, and every entry point can still clear them,
