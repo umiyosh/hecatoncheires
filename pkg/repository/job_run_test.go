@@ -37,7 +37,7 @@ func runJobRunRepositoryTest(t *testing.T, newRepo func(t *testing.T) interfaces
 			JobID:       "job-1",
 		}
 		now := time.Now().UTC().Truncate(time.Millisecond)
-		err := repo.JobRun().RecordRun(ctx, key, model.JobRunStatusSuccess, now, "run-abc", "trace-abc", "")
+		err := repo.JobRun().RecordRun(ctx, key, model.JobRunStatusSuccess, now, "run-abc", "trace-abc", "", true)
 		gt.NoError(t, err).Required()
 
 		got, err := repo.JobRun().Get(ctx, key)
@@ -50,7 +50,35 @@ func runJobRunRepositoryTest(t *testing.T, newRepo func(t *testing.T) interfaces
 		gt.String(t, got.LastError).Equal("")
 		gt.String(t, got.LastRunID).Equal("run-abc")
 		gt.String(t, got.LastTraceID).Equal("trace-abc")
+		gt.Number(t, got.RunCount).Equal(int64(1))
 		gt.Bool(t, got.LeaseUntil.IsZero()).True()
+		gt.String(t, got.SuspendedRunID).Equal("")
+		gt.Bool(t, got.SuspendedAt.IsZero()).True()
+	})
+
+	t.Run("RecordRun counts only the runs it is told to count", func(t *testing.T) {
+		repo := newRepo(t)
+		key := model.JobRunKey{
+			WorkspaceID: fmt.Sprintf("ws-%d", time.Now().UnixNano()),
+			CaseID:      time.Now().UnixNano(),
+			JobID:       "job-count",
+		}
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		// Uncounted first: a record that starts uncounted stays at zero.
+		gt.NoError(t, repo.JobRun().RecordRun(ctx, key, model.JobRunStatusFailed, now, "", "", "prepare failed", false)).Required()
+		got, err := repo.JobRun().Get(ctx, key)
+		gt.NoError(t, err).Required()
+		gt.Number(t, got.RunCount).Equal(int64(0))
+
+		gt.NoError(t, repo.JobRun().RecordRun(ctx, key, model.JobRunStatusSuccess, now.Add(time.Minute), "run-1", "tr-1", "", true)).Required()
+		gt.NoError(t, repo.JobRun().RecordRun(ctx, key, model.JobRunStatusFailed, now.Add(2*time.Minute), "run-2", "tr-2", "llm timeout", true)).Required()
+		gt.NoError(t, repo.JobRun().RecordRun(ctx, key, model.JobRunStatusFailed, now.Add(3*time.Minute), "", "", "prepare failed", false)).Required()
+
+		got, err = repo.JobRun().Get(ctx, key)
+		gt.NoError(t, err).Required()
+		gt.Number(t, got.RunCount).Equal(int64(2))
+		gt.Bool(t, got.LastRunAt.Equal(now.Add(3*time.Minute))).True()
+		gt.String(t, got.LastError).Equal("prepare failed")
 	})
 
 	t.Run("RecordRun FAILED stores error message", func(t *testing.T) {
@@ -61,7 +89,7 @@ func runJobRunRepositoryTest(t *testing.T, newRepo func(t *testing.T) interfaces
 			JobID:       "job-fail",
 		}
 		now := time.Now().UTC().Truncate(time.Millisecond)
-		err := repo.JobRun().RecordRun(ctx, key, model.JobRunStatusFailed, now, "run-x", "trace-x", "llm timeout")
+		err := repo.JobRun().RecordRun(ctx, key, model.JobRunStatusFailed, now, "run-x", "trace-x", "llm timeout", true)
 		gt.NoError(t, err).Required()
 
 		got, err := repo.JobRun().Get(ctx, key)
@@ -159,7 +187,7 @@ func runJobRunRepositoryTest(t *testing.T, newRepo func(t *testing.T) interfaces
 		now := time.Now().UTC()
 		_, err := repo.JobRun().TryAcquireLease(ctx, key, now, 5*time.Minute)
 		gt.NoError(t, err).Required()
-		gt.NoError(t, repo.JobRun().RecordRun(ctx, key, model.JobRunStatusSuccess, now.Add(time.Second), "run-lease-clear", "tr", "")).Required()
+		gt.NoError(t, repo.JobRun().RecordRun(ctx, key, model.JobRunStatusSuccess, now.Add(time.Second), "run-lease-clear", "tr", "", true)).Required()
 
 		got, err := repo.JobRun().Get(ctx, key)
 		gt.NoError(t, err).Required()
@@ -175,13 +203,13 @@ func runJobRunRepositoryTest(t *testing.T, newRepo func(t *testing.T) interfaces
 
 		gt.NoError(t, repo.JobRun().RecordRun(ctx,
 			model.JobRunKey{WorkspaceID: ws, CaseID: caseA, JobID: "a1"},
-			model.JobRunStatusSuccess, now, "r1", "t1", "")).Required()
+			model.JobRunStatusSuccess, now, "r1", "t1", "", true)).Required()
 		gt.NoError(t, repo.JobRun().RecordRun(ctx,
 			model.JobRunKey{WorkspaceID: ws, CaseID: caseA, JobID: "a2"},
-			model.JobRunStatusSuccess, now, "r2", "t2", "")).Required()
+			model.JobRunStatusSuccess, now, "r2", "t2", "", true)).Required()
 		gt.NoError(t, repo.JobRun().RecordRun(ctx,
 			model.JobRunKey{WorkspaceID: ws, CaseID: caseB, JobID: "b1"},
-			model.JobRunStatusSuccess, now, "r3", "t3", "")).Required()
+			model.JobRunStatusSuccess, now, "r3", "t3", "", true)).Required()
 
 		runsA, err := repo.JobRun().ListByCase(ctx, ws, caseA)
 		gt.NoError(t, err).Required()
@@ -214,10 +242,10 @@ func runJobRunRepositoryTest(t *testing.T, newRepo func(t *testing.T) interfaces
 
 		gt.NoError(t, repo.JobRun().RecordRun(ctx,
 			model.JobRunKey{WorkspaceID: ws1, CaseID: caseShared, JobID: "j"},
-			model.JobRunStatusSuccess, now, "r1", "t1", "")).Required()
+			model.JobRunStatusSuccess, now, "r1", "t1", "", true)).Required()
 		gt.NoError(t, repo.JobRun().RecordRun(ctx,
 			model.JobRunKey{WorkspaceID: ws2, CaseID: caseShared, JobID: "j"},
-			model.JobRunStatusSuccess, now, "r2", "t2", "")).Required()
+			model.JobRunStatusSuccess, now, "r2", "t2", "", true)).Required()
 
 		runs1, err := repo.JobRun().ListByCase(ctx, ws1, caseShared)
 		gt.NoError(t, err).Required()
@@ -256,7 +284,7 @@ func runJobRunRepositoryTest(t *testing.T, newRepo func(t *testing.T) interfaces
 		}
 		now := time.Now().UTC().Truncate(time.Millisecond)
 		gt.NoError(t, repo.JobRun().Suspend(ctx, key, "run-s", now)).Required()
-		gt.NoError(t, repo.JobRun().RecordRun(ctx, key, model.JobRunStatusSuccess, now.Add(time.Minute), "run-s", "tr", "")).Required()
+		gt.NoError(t, repo.JobRun().RecordRun(ctx, key, model.JobRunStatusSuccess, now.Add(time.Minute), "run-s", "tr", "", true)).Required()
 
 		got, err := repo.JobRun().Get(ctx, key)
 		gt.NoError(t, err).Required()

@@ -25,6 +25,7 @@ type JobConditionInput struct {
 	Job   JobConditionJob   `json:"job"`
 	Event JobConditionEvent `json:"event"`
 	Case  JobConditionCase  `json:"case"`
+	Today JobConditionToday `json:"today"`
 
 	// Channel describes the Case's Slack channel. Nil when the Case has no
 	// channel or the deployment has no Slack client to ask.
@@ -39,6 +40,15 @@ type JobConditionJob struct {
 	LastRunAt string `json:"last_run_at"`
 	// SecondsSinceLastRun is -1 when the Job never ran on this Case.
 	SecondsSinceLastRun int64 `json:"seconds_since_last_run"`
+	// RunCount is how many runs of this Job have taken place on this Case.
+	// A run this condition kept away is not counted.
+	RunCount int64 `json:"run_count"`
+}
+
+// JobConditionToday describes the day Now falls on, judged by the workspace's
+// [calendar] (its time zone and holidays).
+type JobConditionToday struct {
+	IsBusinessDay bool `json:"is_business_day"`
 }
 
 // JobConditionEvent describes what triggered the evaluation.

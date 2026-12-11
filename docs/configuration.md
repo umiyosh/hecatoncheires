@@ -1633,7 +1633,11 @@ Key facts that are easy to get wrong:
 - **Cron is always UTC.** To fire at 08:30 Asia/Tokyo (JST = UTC+9), write
   `"30 23 * * *"`. There is no per-Job timezone setting.
 - **The first scheduled run is always due**, regardless of `every` / `cron`,
-  because there is no prior run to measure against.
+  because there is no prior run to measure against. A cron Job meant to run
+  only on weekday mornings therefore runs on a new case at the first sweep,
+  whatever the hour. To keep it to the intended hours, add a
+  [run condition](#run-conditions-jobcondition) that reads the time of day from
+  `input.now` (see *Repeating on weekday mornings* below).
 - A Job may subscribe to **both** domains at once (e.g. react to `created` *and*
   sweep `every = "1h"`); each matching event produces its own invocation.
 
@@ -1693,6 +1697,7 @@ and an `opa test` can pin the moment it judges.
 | `job.id` | string | The Job's id. |
 | `job.last_run_at` | string | End of the Job's last run on this case, RFC3339 in UTC; empty when it never ran here. |
 | `job.seconds_since_last_run` | number | `-1` when the Job never ran on this case. |
+| `job.run_count` | number | How many runs of the Job have taken place on this case. A run this condition kept away is not counted, nor is an attempt that failed before anything ran (the case could not be loaded, for instance). An agent run counts whether it succeeded or failed. |
 | `event.domain` | string | `case` or `scheduled`. |
 | `event.lifecycle` | string | `created` / `closed` for the `case` domain; empty otherwise. |
 | `case.id`, `case.title`, `case.status`, `case.board_status` | | As stored on the case. |
@@ -1705,6 +1710,7 @@ and an `opa test` can pin the moment it judges.
 | `case.business_days_since_date` | object | Date field id → business days since the date it holds, for every date field with a value. A date field recording when an incident was resolved is how a policy reads "N business days after resolution". |
 | `case.new_message_count` | number | Channel messages stored since the Job's last run on this case (every stored message when it never ran), counted up to `100`. The bot's own posts are not stored, so they never count. |
 | `channel` | object or null | The case's Slack channel as Slack reports it now: `id`, `name`, `archived`. `null` when the case has no channel or the deployment has no Slack client. |
+| `today.is_business_day` | boolean | Whether the day `now` falls on is a business day in the workspace [calendar](#business-calendar-calendar): Monday to Friday in its time zone, minus its holidays. |
 
 #### Behaviour
 
@@ -1729,6 +1735,54 @@ and an `opa test` can pin the moment it judges.
 Test a policy with `opa test` and fixed inputs before deploying it: the input
 document above is stable, and a policy that never reads the clock gives the same
 answer for the same input.
+
+#### Repeating on weekday mornings
+
+A Job that reminds a case until something is done runs on a schedule while the
+case stays open, and the condition decides when it is done. This one nudges a
+case in its `postmortem` column every business-day morning until the
+`postmortem_url` field is filled, at most 20 times:
+
+```toml
+[[job]]
+id = "postmortem_nudge"
+events.scheduled = { cron = "0 0 * * 1-5" }  # 09:00 Asia/Tokyo
+prompt_file = "prompts/postmortem_nudge.md"
+
+[job.condition]
+policy = ["policies/postmortem_nudge.rego"]
+```
+
+```rego
+package job
+
+default run := false
+
+now_ns := time.parse_rfc3339_ns(input.now)
+
+# Cron alone does not hold a Job that never ran on the case: its first run is
+# due at once. Reading the hour from input.now keeps that run to the morning.
+morning_in_tokyo if {
+	[hour, _, _] := time.clock([now_ns, "Asia/Tokyo"])
+	hour >= 9
+	hour < 11
+}
+
+postmortem_missing if not input.case.fields.postmortem_url
+
+postmortem_missing if input.case.fields.postmortem_url == ""
+
+run if {
+	input.case.board_status == "postmortem"
+	postmortem_missing
+	input.job.run_count < 20
+	input.today.is_business_day
+	morning_in_tokyo
+}
+```
+
+`today.is_business_day` is judged in the calendar's time zone, so set the
+`[calendar]` time zone to the one the policy reads the hour in.
 
 ### Inspecting a Case's Jobs (Web UI)
 

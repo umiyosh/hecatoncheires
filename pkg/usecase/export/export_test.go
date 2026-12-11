@@ -256,7 +256,7 @@ func seedJobRun(t *testing.T, repo interfaces.Repository, wsID string, caseID in
 	log.Model = "gemini-3.7-flash"
 	gt.NoError(t, repo.JobRunLog().Finish(ctx, log)).Required()
 	gt.NoError(t, repo.JobRun().RecordRun(ctx, key,
-		model.JobRunStatusSuccess, log.EndedAt, runID, traceID, "")).Required()
+		model.JobRunStatusSuccess, log.EndedAt, runID, traceID, "", true)).Required()
 }
 
 // seededWorkspace builds a WorkspaceEntry and seeds a memory repository with a
@@ -411,6 +411,7 @@ func TestExporter_Run_full(t *testing.T) {
 	gt.Value(t, normalRunRow["job_id"]).Equal("triage")
 	gt.Value(t, normalRunRow["last_status"]).Equal("SUCCESS")
 	gt.Value(t, normalRunRow["last_run_id"]).Equal("run-triage")
+	gt.Value(t, normalRunRow["run_count"]).Equal(any(int64(1)))
 	gt.Value(t, findRow(jobRuns, "case_id", privateID)).NotNil()
 	// The draft case ran a job too, and its run is excluded along with the case.
 	gt.True(t, findRow(jobRuns, "case_id", draftID) == nil)

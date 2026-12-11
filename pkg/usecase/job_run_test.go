@@ -46,7 +46,7 @@ func seedLog(t *testing.T, repo interfaces.Repository, ws string, caseID int64, 
 		context.Background(),
 		model.JobRunKey{WorkspaceID: ws, CaseID: caseID, JobID: jobID},
 		model.JobRunStatusSuccess,
-		started, runID, traceID, "",
+		started, runID, traceID, "", true,
 	)).Required()
 
 	if stage != model.JobRunStageRunning {

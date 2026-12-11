@@ -87,8 +87,23 @@ type conditionFixture struct {
 	c        *model.Case
 	channels *fakeChannels
 	exec     *recordingExecutor
-	now      time.Time
 	runner   *job.JobRunner
+
+	mu  sync.Mutex
+	now time.Time
+}
+
+// setNow moves the runner's clock.
+func (f *conditionFixture) setNow(at time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.now = at
+}
+
+func (f *conditionFixture) clock() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.now
 }
 
 func newConditionFixture(t *testing.T, j *model.Job, archived bool) *conditionFixture {
@@ -135,15 +150,16 @@ func newConditionFixture(t *testing.T, j *model.Job, archived bool) *conditionFi
 		"C-INC": {ID: "C-INC", Name: "inc-123-db-outage", IsArchived: archived},
 	}}
 	exec := &recordingExecutor{}
-	runner := job.NewJobRunner(job.RunnerDeps{
+	f := &conditionFixture{repo: repo, c: c, channels: channels, exec: exec, now: now}
+	f.runner = job.NewJobRunner(job.RunnerDeps{
 		Repo:             repo,
 		Registry:         registry,
 		LLMClient:        inertLLM(),
 		Executors:        map[model.JobStrategy]jobagent.JobExecutor{model.JobStrategySimple: exec},
 		ChannelDescriber: channels,
-		Clock:            func() time.Time { return now },
+		Clock:            f.clock,
 	})
-	return &conditionFixture{repo: repo, c: c, channels: channels, exec: exec, now: now, runner: runner}
+	return f
 }
 
 func conditionJob(cond model.JobConditionEvaluator) *model.Job {
@@ -175,7 +191,9 @@ func TestJobCondition_InputDocument(t *testing.T) {
 	f := newConditionFixture(t, conditionJob(cond), true)
 
 	lastRun := f.now.Add(-15 * time.Minute)
-	gt.NoError(t, f.runner.Run(context.Background(), conditionJob(cond), scheduledEvent(f, lastRun))).Required()
+	ev := scheduledEvent(f, lastRun)
+	ev.RunCount = 3
+	gt.NoError(t, f.runner.Run(context.Background(), conditionJob(cond), ev)).Required()
 
 	inputs := cond.seen()
 	gt.Array(t, inputs).Length(1).Required()
@@ -187,10 +205,15 @@ func TestJobCondition_InputDocument(t *testing.T) {
 	gt.Value(t, jobDoc["id"]).Equal("progress")
 	gt.Value(t, jobDoc["last_run_at"]).Equal("2027-01-04T08:45:00Z")
 	gt.Value(t, jobDoc["seconds_since_last_run"]).Equal(float64(900))
+	// A scheduled event carries the count the sweep read.
+	gt.Value(t, jobDoc["run_count"]).Equal(float64(3))
 
-	ev := in["event"].(map[string]any)
-	gt.Value(t, ev["domain"]).Equal("scheduled")
-	gt.Value(t, ev["lifecycle"]).Equal("")
+	evDoc := in["event"].(map[string]any)
+	gt.Value(t, evDoc["domain"]).Equal("scheduled")
+	gt.Value(t, evDoc["lifecycle"]).Equal("")
+
+	// 2027-01-04 is a Monday and not a listed holiday.
+	gt.Value(t, in["today"]).Equal(map[string]any{"is_business_day": true})
 
 	c := in["case"].(map[string]any)
 	gt.Value(t, c["id"]).Equal(float64(f.c.ID))
@@ -235,6 +258,7 @@ func TestJobCondition_NeverRunCountsEveryMessage(t *testing.T) {
 	jobDoc := inputs[0]["job"].(map[string]any)
 	gt.Value(t, jobDoc["last_run_at"]).Equal("")
 	gt.Value(t, jobDoc["seconds_since_last_run"]).Equal(float64(-1))
+	gt.Value(t, jobDoc["run_count"]).Equal(float64(0))
 	gt.Value(t, inputs[0]["event"].(map[string]any)["lifecycle"]).Equal("created")
 	gt.Value(t, inputs[0]["case"].(map[string]any)["new_message_count"]).Equal(float64(2))
 	gt.Number(t, f.exec.calls.Load()).Equal(int32(1))
@@ -375,5 +399,165 @@ func TestJobCondition_ScheduledSweepHonoursIt(t *testing.T) {
 			want = 1
 		}
 		gt.Number(t, f.exec.calls.Load()).Equal(want)
+	}
+}
+
+// A case event has no sweep to carry the run count, so the runner reads it from
+// the run record.
+func TestJobCondition_CaseEventReadsTheRunCount(t *testing.T) {
+	ctx := context.Background()
+	cond := &recordingCondition{run: false}
+	f := newConditionFixture(t, conditionJob(cond), false)
+	key := model.JobRunKey{WorkspaceID: "ws", CaseID: f.c.ID, JobID: "progress"}
+	for i := range 2 {
+		gt.NoError(t, f.repo.JobRun().RecordRun(ctx, key, model.JobRunStatusSuccess,
+			f.now.Add(time.Duration(i-3)*time.Hour), "run", "trace", "", true)).Required()
+	}
+
+	gt.NoError(t, f.runner.Run(ctx, conditionJob(cond), job.Event{
+		Domain:        model.JobEventDomainCase,
+		WorkspaceID:   "ws",
+		CaseID:        f.c.ID,
+		Timestamp:     f.now,
+		CaseLifecycle: model.CaseLifecycleClosed,
+	})).Required()
+
+	inputs := cond.seen()
+	gt.Array(t, inputs).Length(1).Required()
+	gt.Value(t, inputs[0]["job"].(map[string]any)["run_count"]).Equal(float64(2))
+}
+
+// today.is_business_day follows the workspace calendar, holidays included.
+func TestJobCondition_TodayFollowsTheCalendar(t *testing.T) {
+	cases := map[string]struct {
+		at   time.Time
+		want bool
+	}{
+		"listed holiday": {time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC), false},
+		"saturday":       {time.Date(2027, 1, 2, 9, 0, 0, 0, time.UTC), false},
+		"friday":         {time.Date(2027, 1, 1, 9, 0, 0, 0, time.UTC), true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			cond := &recordingCondition{run: false}
+			f := newConditionFixture(t, conditionJob(cond), false)
+			f.setNow(tc.at)
+			ev := scheduledEvent(f, time.Time{})
+			ev.Timestamp = tc.at
+
+			gt.NoError(t, f.runner.Run(context.Background(), conditionJob(cond), ev)).Required()
+
+			inputs := cond.seen()
+			gt.Array(t, inputs).Length(1).Required()
+			gt.Value(t, inputs[0]["today"]).Equal(map[string]any{"is_business_day": tc.want})
+		})
+	}
+}
+
+// postmortemNudgePolicy is the shape of a "remind until the postmortem is
+// written" Job: it repeats on weekday mornings in Asia/Tokyo while the case is in
+// its postmortem column, stops once the postmortem field is filled or after 20
+// runs, and reads the time of day from input.now. The time check is what keeps a
+// Job that never ran from firing at the first tick: a never-run scheduled Job is
+// due immediately, whatever its cron says.
+const postmortemNudgePolicy = `package job
+
+default run := false
+
+now_ns := time.parse_rfc3339_ns(input.now)
+
+morning_in_tokyo if {
+	[hour, _, _] := time.clock([now_ns, "Asia/Tokyo"])
+	hour >= 9
+	hour < 11
+}
+
+postmortem_missing if not input.case.fields.postmortem_url
+
+postmortem_missing if input.case.fields.postmortem_url == ""
+
+run if {
+	input.case.board_status == "postmortem"
+	postmortem_missing
+	input.job.run_count < 20
+	input.today.is_business_day
+	morning_in_tokyo
+}
+`
+
+func TestJobCondition_PostmortemNudgeRegoPolicy(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "postmortem_nudge.rego")
+	gt.NoError(t, os.WriteFile(path, []byte(postmortemNudgePolicy), 0o600)).Required()
+	pc, err := policy.New([]string{path})
+	gt.NoError(t, err).Required()
+
+	tokyo, err := time.LoadLocation("Asia/Tokyo")
+	gt.NoError(t, err).Required()
+
+	// 2027-01-04 is a Monday; 2027-01-11 is a Monday listed as a holiday.
+	cases := map[string]struct {
+		at         time.Time
+		board      string
+		postmortem string
+		runCount   int64
+		want       bool
+	}{
+		"monday 09:30 in tokyo, never ran":         {time.Date(2027, 1, 4, 9, 30, 0, 0, tokyo), "postmortem", "", 0, true},
+		"monday 10:59 in tokyo after 19 runs":      {time.Date(2027, 1, 4, 10, 59, 0, 0, tokyo), "postmortem", "", 19, true},
+		"after 20 runs":                            {time.Date(2027, 1, 4, 9, 30, 0, 0, tokyo), "postmortem", "", 20, false},
+		"monday 08:59 in tokyo (still sunday utc)": {time.Date(2027, 1, 4, 8, 59, 0, 0, tokyo), "postmortem", "", 0, false},
+		"monday 12:00 in tokyo":                    {time.Date(2027, 1, 4, 12, 0, 0, 0, tokyo), "postmortem", "", 0, false},
+		"saturday morning in tokyo":                {time.Date(2027, 1, 2, 9, 30, 0, 0, tokyo), "postmortem", "", 0, false},
+		"holiday morning in tokyo":                 {time.Date(2027, 1, 11, 9, 30, 0, 0, tokyo), "postmortem", "", 0, false},
+		"postmortem already written":               {time.Date(2027, 1, 4, 9, 30, 0, 0, tokyo), "postmortem", "https://example.com/pm/1", 0, false},
+		"case not in its postmortem column":        {time.Date(2027, 1, 4, 9, 30, 0, 0, tokyo), "investigating", "", 0, false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			j := conditionJob(pc)
+			f := newConditionFixture(t, j, false)
+
+			f.c.BoardStatus = tc.board
+			if tc.postmortem != "" {
+				f.c.FieldValues["postmortem_url"] = model.FieldValue{FieldID: "postmortem_url", Type: types.FieldTypeURL, Value: tc.postmortem}
+			}
+			_, err := f.repo.Case().Update(ctx, "ws", f.c)
+			gt.NoError(t, err).Required()
+
+			// The workspace judges business days in Tokyo.
+			registry := model.NewWorkspaceRegistry()
+			registry.Register(&model.WorkspaceEntry{
+				Workspace: model.Workspace{ID: "ws"},
+				Jobs:      []*model.Job{j},
+				Calendar: &model.BusinessCalendar{
+					Location: tokyo,
+					Holidays: map[string]struct{}{"2027-01-11": {}},
+				},
+			})
+			at := tc.at.UTC()
+			runner := job.NewJobRunner(job.RunnerDeps{
+				Repo:             f.repo,
+				Registry:         registry,
+				LLMClient:        inertLLM(),
+				Executors:        map[model.JobStrategy]jobagent.JobExecutor{model.JobStrategySimple: f.exec},
+				ChannelDescriber: f.channels,
+				Clock:            func() time.Time { return at },
+			})
+			// A scheduled event for a Job that never ran (zero LastRunAt): due at
+			// once regardless of cron, so only the condition holds it back.
+			ev := scheduledEvent(f, time.Time{})
+			ev.Timestamp = at
+			ev.RunCount = tc.runCount
+
+			gt.NoError(t, runner.Run(ctx, j, ev)).Required()
+
+			want := int32(0)
+			if tc.want {
+				want = 1
+			}
+			gt.Number(t, f.exec.calls.Load()).Equal(want)
+		})
 	}
 }

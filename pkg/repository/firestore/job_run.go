@@ -188,7 +188,7 @@ func (r *jobRunRepository) ReleaseLease(ctx context.Context, key model.JobRunKey
 	})
 }
 
-func (r *jobRunRepository) RecordRun(ctx context.Context, key model.JobRunKey, status_ model.JobRunStatus, lastRunAt time.Time, runID, traceID, errMsg string) error {
+func (r *jobRunRepository) RecordRun(ctx context.Context, key model.JobRunKey, status_ model.JobRunStatus, lastRunAt time.Time, runID, traceID, errMsg string, counted bool) error {
 	if err := key.Validate(); err != nil {
 		return goerr.Wrap(err, "invalid job run key")
 	}
@@ -218,6 +218,11 @@ func (r *jobRunRepository) RecordRun(ctx context.Context, key model.JobRunKey, s
 		run.LastError = errMsg
 		run.LastRunID = runID
 		run.LastTraceID = traceID
+		if counted {
+			// Read and written in one transaction, so two runs finishing at
+			// once cannot both add to the same starting value.
+			run.RunCount++
+		}
 		run.LeaseUntil = time.Time{}
 		// A terminal run is no longer awaiting input; clear any suspension.
 		run.SuspendedRunID = ""

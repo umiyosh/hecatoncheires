@@ -3527,3 +3527,50 @@ func TestCoreTools(t *testing.T) {
 		gt.Array(t, names).Equal([]string{"core__get_referenceable_cases", "core__search_referenceable_cases"})
 	})
 }
+
+// TestJobRunner_RunCount pins what counts as a run of a Job on a Case: an agent
+// run that finished, failed or not, counts once; an attempt that failed before
+// anything ran does not.
+func TestJobRunner_RunCount(t *testing.T) {
+	ctx := context.Background()
+	j := &model.Job{
+		ID:     "nudge",
+		Prompt: "nudge {{.Case.Title}}",
+		Events: model.JobEvents{Scheduled: &model.ScheduledEventConfig{Every: time.Hour}},
+	}
+	repo, c := setupCase(t, "ws")
+	registry := model.NewWorkspaceRegistry()
+	registry.Register(&model.WorkspaceEntry{Workspace: model.Workspace{ID: "ws"}, Jobs: []*model.Job{j}})
+	newRunnerWith := func(exec jobagent.JobExecutor) *job.JobRunner {
+		return job.NewJobRunner(job.RunnerDeps{
+			Repo: repo, Registry: registry, LLMClient: inertLLM(),
+			Executors: map[model.JobStrategy]jobagent.JobExecutor{model.JobStrategySimple: exec},
+		})
+	}
+	ev := func(caseID int64) job.Event {
+		return job.Event{
+			Domain: model.JobEventDomainScheduled, WorkspaceID: "ws", CaseID: caseID,
+			Timestamp: time.Now().UTC(), JobID: j.ID,
+		}
+	}
+	runCount := func(caseID int64) int64 {
+		run, err := repo.JobRun().Get(ctx, model.JobRunKey{WorkspaceID: "ws", CaseID: caseID, JobID: j.ID})
+		gt.NoError(t, err).Required()
+		return run.RunCount
+	}
+
+	gt.NoError(t, newRunnerWith(&recordingExecutor{}).Run(ctx, j, ev(c.ID))).Required()
+	gt.Number(t, runCount(c.ID)).Equal(int64(1))
+
+	failing := &traceDrivingExecutor{err: errors.New("llm unavailable")}
+	gt.Value(t, newRunnerWith(failing).Run(ctx, j, ev(c.ID))).NotNil()
+	gt.Number(t, runCount(c.ID)).Equal(int64(2))
+
+	// No such case: the run fails while loading it, before anything ran.
+	const missingCaseID = int64(987654)
+	gt.Value(t, newRunnerWith(&recordingExecutor{}).Run(ctx, j, ev(missingCaseID))).NotNil()
+	run, err := repo.JobRun().Get(ctx, model.JobRunKey{WorkspaceID: "ws", CaseID: missingCaseID, JobID: j.ID})
+	gt.NoError(t, err).Required()
+	gt.Value(t, run.LastStatus).Equal(model.JobRunStatusFailed)
+	gt.Number(t, run.RunCount).Equal(int64(0))
+}

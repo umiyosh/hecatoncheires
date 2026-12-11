@@ -35,6 +35,9 @@ type Event struct {
 	JobID        string
 	LastRunAt    time.Time
 	ScheduledFor time.Time
+	// RunCount is the Job's JobRun.RunCount on this Case as the sweep read it,
+	// carried for the run condition alongside LastRunAt.
+	RunCount int64
 }
 
 // validate enforces the per-domain invariants the dispatcher relies on. It is

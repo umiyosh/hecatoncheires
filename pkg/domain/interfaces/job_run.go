@@ -76,7 +76,9 @@ type JobRunRepository interface {
 	// caller's clock at the moment the run completed — repositories do not
 	// stamp it themselves. runID identifies the specific JobRunLog produced
 	// by this run and is mirrored into JobRun.LastRunID for cross-reference.
-	RecordRun(ctx context.Context, key model.JobRunKey, status model.JobRunStatus, lastRunAt time.Time, runID, traceID, errMsg string) error
+	// counted adds one to JobRun.RunCount in the same write; the caller passes
+	// false for an attempt in which nothing ran (a prepare-stage failure).
+	RecordRun(ctx context.Context, key model.JobRunKey, status model.JobRunStatus, lastRunAt time.Time, runID, traceID, errMsg string, counted bool) error
 
 	// Suspend marks the (workspace, case, job) as awaiting user input for
 	// the given runID and releases any active lease in the same atomic

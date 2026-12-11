@@ -102,7 +102,7 @@ func FinishRun(
 	// RecordRun materialises the JobRun summary the case agent page lists from,
 	// so it has to run even when the log write failed — otherwise the run is
 	// invisible rather than merely incomplete.
-	if err := repo.JobRun().RecordRun(ctx, key, status, endedAt, log.RunID, log.TraceID, log.Error); err != nil {
+	if err := repo.JobRun().RecordRun(ctx, key, status, endedAt, log.RunID, log.TraceID, log.Error, true); err != nil {
 		errutil.Handle(ctx, goerr.Wrap(err, "record the run summary",
 			goerr.V("run_id", runID)), "record the run summary")
 	}

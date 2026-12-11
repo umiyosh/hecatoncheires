@@ -51,7 +51,7 @@ func (r *JobRunner) buildConditionInput(ctx context.Context, j *model.Job, ev Ev
 		return nil, goerr.Wrap(err, "load case")
 	}
 
-	lastRunAt, err := r.lastRunAt(ctx, j, ev)
+	lastRunAt, runCount, err := r.lastRun(ctx, j, ev)
 	if err != nil {
 		return nil, err
 	}
@@ -68,8 +68,9 @@ func (r *JobRunner) buildConditionInput(ctx context.Context, j *model.Job, ev Ev
 	cal := entry.Calendar
 
 	in := &model.JobConditionInput{
-		Now: now.UTC().Format(time.RFC3339),
-		Job: model.JobConditionJob{ID: j.ID, SecondsSinceLastRun: -1},
+		Now:   now.UTC().Format(time.RFC3339),
+		Job:   model.JobConditionJob{ID: j.ID, SecondsSinceLastRun: -1, RunCount: runCount},
+		Today: model.JobConditionToday{IsBusinessDay: cal.IsBusinessDay(now)},
 		Event: model.JobConditionEvent{
 			Domain:    string(ev.Domain),
 			Lifecycle: string(ev.CaseLifecycle),
@@ -97,26 +98,26 @@ func (r *JobRunner) buildConditionInput(ctx context.Context, j *model.Job, ev Ev
 	return in, nil
 }
 
-// lastRunAt returns when the Job last ran on the Case, or the zero time when
-// it never did. A scheduled event already carries it; a case event reads the
-// run record.
-func (r *JobRunner) lastRunAt(ctx context.Context, j *model.Job, ev Event) (time.Time, error) {
+// lastRun returns when the Job last ran on the Case (the zero time when it
+// never did) and how many times it has run there. A scheduled event already
+// carries both; a case event reads the run record.
+func (r *JobRunner) lastRun(ctx context.Context, j *model.Job, ev Event) (time.Time, int64, error) {
 	if ev.Domain == model.JobEventDomainScheduled {
-		return ev.LastRunAt, nil
+		return ev.LastRunAt, ev.RunCount, nil
 	}
 	run, err := r.deps.Repo.JobRun().Get(ctx, model.JobRunKey{
 		WorkspaceID: ev.WorkspaceID, CaseID: ev.CaseID, JobID: j.ID,
 	})
 	if errors.Is(err, interfaces.ErrJobRunNotFound) {
-		return time.Time{}, nil
+		return time.Time{}, 0, nil
 	}
 	if err != nil {
-		return time.Time{}, goerr.Wrap(err, "load job run")
+		return time.Time{}, 0, goerr.Wrap(err, "load job run")
 	}
 	if run == nil {
-		return time.Time{}, nil
+		return time.Time{}, 0, nil
 	}
-	return run.LastRunAt, nil
+	return run.LastRunAt, run.RunCount, nil
 }
 
 // countMessagesSince counts the Case's stored channel messages created after

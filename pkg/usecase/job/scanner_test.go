@@ -101,7 +101,7 @@ func TestScheduledScanner_PublishesDueJobs(t *testing.T) {
 	// Seed a last-run timestamp two hours ago so the job is due.
 	gt.NoError(t, repo.JobRun().RecordRun(ctx, model.JobRunKey{
 		WorkspaceID: "ws", CaseID: caseA.ID, JobID: dueJob.ID,
-	}, model.JobRunStatusSuccess, time.Now().UTC().Add(-2*time.Hour), "", "", "")).Required()
+	}, model.JobRunStatusSuccess, time.Now().UTC().Add(-2*time.Hour), "", "", "", true)).Required()
 
 	pub := &recordingPublisher{}
 	scanner := job.NewScheduledScanner(job.ScannerDeps{
@@ -118,6 +118,8 @@ func TestScheduledScanner_PublishesDueJobs(t *testing.T) {
 	gt.Value(t, events[0].CaseID).Equal(caseA.ID)
 	gt.Value(t, events[0].ActorUserID).Equal(model.SystemActorID)
 	gt.Value(t, events[0].JobID).Equal(dueJob.ID)
+	// The run count travels with the event for the run condition.
+	gt.Number(t, events[0].RunCount).Equal(int64(1))
 }
 
 // TestScheduledScanner_PublishesOnlyDueJob pins the per-Job addressing: a
@@ -311,10 +313,10 @@ func TestScheduledScanner_PublishesOnlyDueJob(t *testing.T) {
 	dailyLast := time.Now().UTC().Add(-time.Hour)      // not due: every=24h
 	gt.NoError(t, repo.JobRun().RecordRun(ctx, model.JobRunKey{
 		WorkspaceID: "ws", CaseID: caseA.ID, JobID: hourly.ID,
-	}, model.JobRunStatusSuccess, hourlyLast, "", "", "")).Required()
+	}, model.JobRunStatusSuccess, hourlyLast, "", "", "", true)).Required()
 	gt.NoError(t, repo.JobRun().RecordRun(ctx, model.JobRunKey{
 		WorkspaceID: "ws", CaseID: caseA.ID, JobID: daily.ID,
-	}, model.JobRunStatusSuccess, dailyLast, "", "", "")).Required()
+	}, model.JobRunStatusSuccess, dailyLast, "", "", "", true)).Required()
 
 	pub := &recordingPublisher{}
 	scanner := job.NewScheduledScanner(job.ScannerDeps{
@@ -358,7 +360,7 @@ func TestScheduledScanner_SkipsNotYetDue(t *testing.T) {
 	// Last run was just now — not due.
 	gt.NoError(t, repo.JobRun().RecordRun(ctx, model.JobRunKey{
 		WorkspaceID: "ws", CaseID: caseA.ID, JobID: j.ID,
-	}, model.JobRunStatusSuccess, time.Now().UTC(), "", "", "")).Required()
+	}, model.JobRunStatusSuccess, time.Now().UTC(), "", "", "", true)).Required()
 
 	pub := &recordingPublisher{}
 	scanner := job.NewScheduledScanner(job.ScannerDeps{

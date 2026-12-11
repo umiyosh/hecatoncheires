@@ -167,6 +167,7 @@ func (s *ScheduledScanner) Scan(ctx context.Context) error {
 					JobID:        j.ID,
 					LastRunAt:    last.LastRunAt,
 					ScheduledFor: NextFireTime(j.Events.Scheduled, last.LastRunAt, now),
+					RunCount:     last.RunCount,
 				}
 				s.deps.Publisher.Publish(ctx, ev)
 				duePublished++
@@ -263,7 +264,7 @@ func (s *ScheduledScanner) expireSuspendedRun(ctx context.Context, run *model.Jo
 	}
 
 	// RecordRun clears the suspension marker and the lease, freeing the slot.
-	if recErr := s.deps.Repo.JobRun().RecordRun(ctx, key, model.JobRunStatusFailed, now, runID, traceID, reason); recErr != nil {
+	if recErr := s.deps.Repo.JobRun().RecordRun(ctx, key, model.JobRunStatusFailed, now, runID, traceID, reason, true); recErr != nil {
 		return goerr.Wrap(recErr, "record expired run")
 	}
 	return nil

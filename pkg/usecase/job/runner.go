@@ -951,7 +951,7 @@ func (r *JobRunner) finishRun(
 	if execErr != nil {
 		jobRunStatus = model.JobRunStatusFailed
 	}
-	if recErr := r.deps.Repo.JobRun().RecordRun(ctx, key, jobRunStatus, endedAt, runID, traceID, logRec.Error); recErr != nil {
+	if recErr := r.deps.Repo.JobRun().RecordRun(ctx, key, jobRunStatus, endedAt, runID, traceID, logRec.Error, true); recErr != nil {
 		if execErr != nil {
 			return goerr.Wrap(execErr, "job failed (and record-run also failed)",
 				goerr.V("record_run_error", recErr.Error()))
@@ -1544,7 +1544,7 @@ func (r *JobRunner) recordPrepareFailure(ctx context.Context, key model.JobRunKe
 	if cause != nil {
 		msg = cause.Error()
 	}
-	if recErr := r.deps.Repo.JobRun().RecordRun(ctx, key, model.JobRunStatusFailed, r.clock(), "", "", msg); recErr != nil {
+	if recErr := r.deps.Repo.JobRun().RecordRun(ctx, key, model.JobRunStatusFailed, r.clock(), "", "", msg, false); recErr != nil {
 		return goerr.Wrap(cause, "job failed in prepare stage (and record-run also failed)",
 			goerr.V("record_run_error", recErr.Error()))
 	}

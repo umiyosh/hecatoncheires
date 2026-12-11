@@ -79,6 +79,13 @@ type JobRun struct {
 	LastRunID   string
 	LastTraceID string
 
+	// RunCount is how many runs of this Job have taken place on this Case. A
+	// run the condition kept away writes nothing and is not counted; neither
+	// is an attempt that failed before anything ran (see RecordRun's counted).
+	// A run condition reads it as job.run_count to stop a repeating Job after
+	// N runs.
+	RunCount int64
+
 	// LeaseUntil is the wall-clock time at which the current run lock
 	// expires. Zero value means no live lease (= idle). A lease may be
 	// reclaimed by another acquirer once LeaseUntil < now (clock
