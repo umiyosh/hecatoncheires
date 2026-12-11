@@ -39,13 +39,32 @@ type ruleRetry struct {
 // attempted afresh today. Any other Job (an `every` schedule, a case event)
 // has no next window, so its stop lasts until a success or a manual run.
 func ruleRetryOf(j *model.Job, run *model.JobRun, now time.Time) ruleRetry {
-	if run == nil || run.LastFailedAt.IsZero() {
-		return ruleRetry{}
-	}
-	if s := j.Events.Scheduled; s != nil && s.Cron != nil && !s.Cron.Next(run.LastFailedAt).After(now) {
+	if run == nil || !failureCounts(j, run.LastFailedAt, now) {
 		return ruleRetry{}
 	}
 	return ruleRetry{streak: run.FailureStreak, stopped: run.Stopped}
+}
+
+// failureCounts reports whether a failure at failedAt still counts at now: it
+// does unless there is none, or a cron schedule has fired since.
+func failureCounts(j *model.Job, failedAt, now time.Time) bool {
+	if failedAt.IsZero() {
+		return false
+	}
+	if s := j.Events.Scheduled; s != nil && s.Cron != nil && !s.Cron.Next(failedAt).After(now) {
+		return false
+	}
+	return true
+}
+
+// stoppedBySweep reports whether a scheduled trigger is for a pair the sweep
+// read as stopped. Such a trigger is dropped before the condition and the
+// lease, so a stopped pair costs no read and no write per tick. runRule checks
+// again under the lease, on the record as it is then, for a trigger raised
+// before the pair stopped and for case events, which carry no record.
+func stoppedBySweep(j *model.Job, ev Event, now time.Time) bool {
+	return j.IsRule() && ev.Domain == model.JobEventDomainScheduled &&
+		ev.Stopped && failureCounts(j, ev.LastFailedAt, now)
 }
 
 // ruleFailure is a failed rule attempt and whether retrying it can help.
@@ -68,7 +87,7 @@ type ruleFailure struct {
 // `job.seconds_since_last_run == -1` still sees "never ran". A case-event
 // trigger has no next tick; its failure stays recorded until a manual run.
 //
-// Retries are bounded (ruleRetryOf / noteRuleFailure). A failure no retry can
+// Retries are bounded (ruleRetryOf / failureAfter). A failure no retry can
 // fix — no Slack channel on the Case, no poster configured, a channel the bot
 // cannot post to, a token or scope Slack refuses — stops the pair at once; any
 // other failure stops it after ruleRetryLimit in a row. A stopped pair is
@@ -161,18 +180,18 @@ func (r *JobRunner) runRule(ctx context.Context, j *model.Job, ev Event, key mod
 		errutil.Handle(ctx, finErr, "job: finish rule job run log")
 	}
 
-	if recErr := r.deps.Repo.JobRun().RecordRun(ctx, key, status, lastRunAt, runID, traceID, logRec.Error); recErr != nil {
+	if actErr != nil {
 		sum.outcome = outcomeFailed
-		if actErr != nil {
+		f := ruleFailure{err: actErr, permanent: slacksvc.IsPermanentPostError(actErr)}
+		if recErr := r.deps.Repo.JobRun().RecordRuleFailure(ctx, key, lastRunAt, runID, traceID, logRec.Error, r.failureAfter(retry, f)); recErr != nil {
 			return goerr.Wrap(actErr, "rule job failed (and record-run also failed)",
 				goerr.V("record_run_error", recErr.Error()))
 		}
-		return goerr.Wrap(recErr, "record successful rule run")
-	}
-	if actErr != nil {
-		sum.outcome = outcomeFailed
-		r.noteRuleFailure(ctx, key, retry, ruleFailure{err: actErr, permanent: slacksvc.IsPermanentPostError(actErr)})
 		return actErr
+	}
+	if recErr := r.deps.Repo.JobRun().RecordRun(ctx, key, status, lastRunAt, runID, traceID, logRec.Error); recErr != nil {
+		sum.outcome = outcomeFailed
+		return goerr.Wrap(recErr, "record successful rule run")
 	}
 	sum.outcome = outcomeCompleted
 	return nil
@@ -210,24 +229,22 @@ func (r *JobRunner) performRuleActions(ctx context.Context, j *model.Job, c *mod
 // Unlike recordPrepareFailure it keeps the previous LastRunAt, for the reason
 // runRule gives.
 func (r *JobRunner) recordRuleFailure(ctx context.Context, key model.JobRunKey, prevLastRunAt time.Time, retry ruleRetry, f ruleFailure) error {
-	if recErr := r.deps.Repo.JobRun().RecordRun(ctx, key, model.JobRunStatusFailed, prevLastRunAt, "", "", f.err.Error()); recErr != nil {
+	if recErr := r.deps.Repo.JobRun().RecordRuleFailure(ctx, key, prevLastRunAt, "", "", f.err.Error(), r.failureAfter(retry, f)); recErr != nil {
 		return goerr.Wrap(f.err, "rule job failed before running (and record-run also failed)",
 			goerr.V("record_run_error", recErr.Error()))
 	}
-	r.noteRuleFailure(ctx, key, retry, f)
 	return f.err
 }
 
-// noteRuleFailure adds a failed attempt to the pair's retry state, stopping
-// the pair when the failure is permanent or the streak reaches
-// ruleRetryLimit. It runs after the FAILED RecordRun, which created the
-// record if it did not exist. A write failure is not fatal: the attempt is
-// already recorded as failed, and the next one writes the state again.
-func (r *JobRunner) noteRuleFailure(ctx context.Context, key model.JobRunKey, retry ruleRetry, f ruleFailure) {
+// failureAfter is the pair's retry state once f is added to it: one more
+// failed attempt, stopped when the failure is permanent or the streak reaches
+// ruleRetryLimit. It is stored in the same write as the FAILED outcome, while
+// this run still holds the lease (JobRunRepository.RecordRuleFailure).
+func (r *JobRunner) failureAfter(retry ruleRetry, f ruleFailure) model.JobRunFailure {
 	streak := retry.streak + 1
-	stopped := f.permanent || streak >= ruleRetryLimit
-	if err := r.deps.Repo.JobRun().SetFailureStreak(ctx, key, streak, r.clock(), stopped); err != nil {
-		errutil.Handle(ctx, goerr.Wrap(err, "store rule job retry state",
-			goerr.V("job_id", key.JobID), goerr.V("case_id", key.CaseID)), "job: store rule job retry state")
+	return model.JobRunFailure{
+		Streak:  streak,
+		At:      r.clock(),
+		Stopped: f.permanent || streak >= ruleRetryLimit,
 	}
 }

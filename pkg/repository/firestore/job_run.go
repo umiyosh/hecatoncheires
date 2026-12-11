@@ -189,6 +189,16 @@ func (r *jobRunRepository) ReleaseLease(ctx context.Context, key model.JobRunKey
 }
 
 func (r *jobRunRepository) RecordRun(ctx context.Context, key model.JobRunKey, status_ model.JobRunStatus, lastRunAt time.Time, runID, traceID, errMsg string) error {
+	return r.recordRun(ctx, key, status_, lastRunAt, runID, traceID, errMsg, nil)
+}
+
+func (r *jobRunRepository) RecordRuleFailure(ctx context.Context, key model.JobRunKey, lastRunAt time.Time, runID, traceID, errMsg string, failure model.JobRunFailure) error {
+	return r.recordRun(ctx, key, model.JobRunStatusFailed, lastRunAt, runID, traceID, errMsg, &failure)
+}
+
+// recordRun writes a terminal outcome in one transaction; failure, when set,
+// is the rule retry state stored in the same write.
+func (r *jobRunRepository) recordRun(ctx context.Context, key model.JobRunKey, status_ model.JobRunStatus, lastRunAt time.Time, runID, traceID, errMsg string, failure *model.JobRunFailure) error {
 	if err := key.Validate(); err != nil {
 		return goerr.Wrap(err, "invalid job run key")
 	}
@@ -226,37 +236,15 @@ func (r *jobRunRepository) RecordRun(ctx context.Context, key model.JobRunKey, s
 			run.LastFailedAt = time.Time{}
 			run.Stopped = false
 		}
+		if failure != nil {
+			run.FailureStreak = failure.Streak
+			run.LastFailedAt = failure.At
+			run.Stopped = failure.Stopped
+		}
 		run.LeaseUntil = time.Time{}
 		// A terminal run is no longer awaiting input; clear any suspension.
 		run.SuspendedRunID = ""
 		run.SuspendedAt = time.Time{}
-		if err := tx.Set(docRef, &run); err != nil {
-			return goerr.Wrap(err, "tx set job run")
-		}
-		return nil
-	})
-}
-
-func (r *jobRunRepository) SetFailureStreak(ctx context.Context, key model.JobRunKey, streak int64, lastFailedAt time.Time, stopped bool) error {
-	if err := key.Validate(); err != nil {
-		return goerr.Wrap(err, "invalid job run key")
-	}
-	docRef := r.doc(key)
-	return r.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
-		snap, err := tx.Get(docRef)
-		if err != nil {
-			if status.Code(err) == codes.NotFound {
-				return goerr.Wrap(interfaces.ErrJobRunNotFound, "job run not found")
-			}
-			return goerr.Wrap(err, "tx get job run")
-		}
-		var run model.JobRun
-		if decErr := snap.DataTo(&run); decErr != nil {
-			return goerr.Wrap(decErr, "decode existing job run")
-		}
-		run.FailureStreak = streak
-		run.LastFailedAt = lastFailedAt
-		run.Stopped = stopped
 		if err := tx.Set(docRef, &run); err != nil {
 			return goerr.Wrap(err, "tx set job run")
 		}

@@ -394,6 +394,11 @@ func (r *JobRunner) Run(ctx context.Context, j *model.Job, ev Event) error {
 	}
 	defer func() { r.emitRunSummary(ctx, sum) }()
 
+	if stoppedBySweep(j, ev, sum.startedAt) {
+		sum.outcome = outcomeSkippedStopped
+		return nil
+	}
+
 	// The run condition is checked before anything is written: a pair it
 	// excludes takes no lease, no slot and no run record, so LastRunAt stays
 	// where it was and the next trigger evaluates it afresh.

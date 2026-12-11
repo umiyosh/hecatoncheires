@@ -38,6 +38,11 @@ type Event struct {
 	// RunCount is the Job's JobRun.RunCount on this Case as the sweep read it,
 	// carried for the run condition alongside LastRunAt.
 	RunCount int64
+	// LastFailedAt and Stopped are a rule Job's retry state on this Case as
+	// the sweep read it (JobRun.LastFailedAt / Stopped). They let the runner
+	// drop the trigger of a stopped pair before it reads or writes anything.
+	LastFailedAt time.Time
+	Stopped      bool
 }
 
 // validate enforces the per-domain invariants the dispatcher relies on. It is

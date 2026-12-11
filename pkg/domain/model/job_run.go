@@ -86,7 +86,7 @@ type JobRun struct {
 	RunCount int64
 
 	// FailureStreak, LastFailedAt and Stopped are a rule Job's retry state on
-	// this Case (SetFailureStreak). FailureStreak counts the failed attempts
+	// this Case (JobRunRepository.RecordRuleFailure). FailureStreak counts the failed attempts
 	// since the last success, or since the Job's cron schedule last fired
 	// after a failure; LastFailedAt is the latest of them. Stopped is set when
 	// an attempt failed in a way a retry cannot fix, or when the streak
@@ -828,4 +828,13 @@ type ToolCallPayload struct {
 type RunErrorPayload struct {
 	Stage   string // "prepare" / "execute" / "finish"
 	Message string
+}
+
+// JobRunFailure is a rule Job's retry state after a failed attempt, stored by
+// JobRunRepository.RecordRuleFailure together with the FAILED outcome. See
+// JobRun.FailureStreak for what each field means.
+type JobRunFailure struct {
+	Streak  int64
+	At      time.Time
+	Stopped bool
 }

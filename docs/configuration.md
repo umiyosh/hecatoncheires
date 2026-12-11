@@ -1888,7 +1888,11 @@ because a rule Job posts no session log in the first place.
   timeout) is retried, and three failures in a row stop it. A stopped Job is
   skipped on that case without writing anything (`skipped_stopped` in the
   [run log](operations.md#job-run-finished--one-line-per-run-attempt)); its
-  last run on the case page stays `FAILED` with the error that stopped it.
+  last run on the case page stays `FAILED` with the error that stopped it. A
+  scheduled trigger is skipped on the run record the sweep already read, so a
+  stopped case costs no further database reads per tick. The failure, its
+  count and the stop are stored in the same write that ends the run, so a
+  manual run that succeeds right after it is never overwritten as stopped.
   - A Job on an `every` schedule, or on case events, stays stopped until it
     succeeds on that case. Run it by hand from the case page once the cause is
     fixed: a manual run is attempted even when the Job is stopped, and a success

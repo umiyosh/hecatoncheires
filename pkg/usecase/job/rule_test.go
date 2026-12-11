@@ -119,6 +119,7 @@ func (f *ruleFixture) event() job.Event {
 	}
 	if run, err := f.repo.JobRun().Get(context.Background(), f.key()); err == nil {
 		ev.LastRunAt, ev.RunCount = run.LastRunAt, run.RunCount
+		ev.LastFailedAt, ev.Stopped = run.LastFailedAt, run.Stopped
 	}
 	return ev
 }
@@ -646,6 +647,165 @@ func TestRuleJob_ReadsTheCaseOnce(t *testing.T) {
 			gt.NoError(t, runner.Run(ctx, j, f.event())).Required()
 			gt.Array(t, f.poster.snapshot()).Length(1)
 			gt.Number(t, repo.gets.Load()).Equal(int32(1))
+		})
+	}
+}
+
+// storageCountingRepo counts the reads and writes a run makes before it can
+// post: the Case read, and the lease and run-record calls.
+type storageCountingRepo struct {
+	interfaces.Repository
+	caseGets atomic.Int32
+	jobRuns  atomic.Int32
+}
+
+func (r *storageCountingRepo) Case() interfaces.CaseRepository {
+	return countingCaseRepo{CaseRepository: r.Repository.Case(), gets: &r.caseGets}
+}
+
+func (r *storageCountingRepo) JobRun() interfaces.JobRunRepository {
+	return countingJobRunRepo{JobRunRepository: r.Repository.JobRun(), calls: &r.jobRuns}
+}
+
+type countingJobRunRepo struct {
+	interfaces.JobRunRepository
+	calls *atomic.Int32
+}
+
+func (r countingJobRunRepo) Get(ctx context.Context, key model.JobRunKey) (*model.JobRun, error) {
+	r.calls.Add(1)
+	return r.JobRunRepository.Get(ctx, key)
+}
+
+func (r countingJobRunRepo) TryAcquireLease(ctx context.Context, key model.JobRunKey, now time.Time, d time.Duration) (bool, error) {
+	r.calls.Add(1)
+	return r.JobRunRepository.TryAcquireLease(ctx, key, now, d)
+}
+
+func (r countingJobRunRepo) ReleaseLease(ctx context.Context, key model.JobRunKey) error {
+	r.calls.Add(1)
+	return r.JobRunRepository.ReleaseLease(ctx, key)
+}
+
+// A scheduled trigger for a stopped pair is dropped on the record the sweep
+// read: no Case read, no lease, no run-record read, nothing written. Without
+// this a stopped pair cost four storage calls on every tick.
+func TestRuleJob_AStoppedPairCostsNoStorageCalls(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		cond model.JobConditionEvaluator
+	}{
+		{"with a condition", &recordingCondition{run: true}},
+		{"without a condition", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j := ruleJob(tc.cond)
+			f := newRuleFixture(t, j, "")
+			f.setPostErr(slackErr("not_in_channel"))
+			gt.Value(t, f.runner.Run(ctx, j, f.event())).NotNil()
+			gt.Bool(t, f.run(t).Stopped).True()
+
+			repo := &storageCountingRepo{Repository: f.repo}
+			runner := job.NewJobRunner(job.RunnerDeps{
+				Repo: repo, Registry: f.registry, LLMClient: f.llm,
+				Executors:  map[model.JobStrategy]jobagent.JobExecutor{model.JobStrategySimple: f.exec},
+				RulePoster: f.poster,
+				Clock:      f.clock,
+			})
+			f.advance(time.Minute)
+			ev := f.event()
+			gt.NoError(t, runner.Run(ctx, j, ev)).Required()
+
+			gt.Number(t, repo.caseGets.Load()).Equal(int32(0))
+			gt.Number(t, repo.jobRuns.Load()).Equal(int32(0))
+			gt.Array(t, f.poster.snapshot()).Length(1)
+			// A manual run is not dropped this way: it is how a stop is lifted.
+			f.setPostErr(nil)
+			gt.NoError(t, runner.Run(ctx, j, f.manualEvent())).Required()
+			gt.Array(t, f.poster.snapshot()).Length(2)
+			gt.Bool(t, f.run(t).Stopped).False()
+		})
+	}
+}
+
+// failureWriteProbe checks, at the moment a rule failure is stored, that the
+// failing run still holds the lease, and then lets a manual run succeed right
+// after the write, as an operator could the instant the lease is free.
+type failureWriteProbe struct {
+	interfaces.JobRunRepository
+	t          *testing.T
+	at         time.Time
+	afterWrite func()
+	writes     atomic.Int32
+}
+
+func (p *failureWriteProbe) RecordRuleFailure(ctx context.Context, key model.JobRunKey, lastRunAt time.Time, runID, traceID, errMsg string, failure model.JobRunFailure) error {
+	acquired, err := p.TryAcquireLease(ctx, key, p.at, time.Minute)
+	gt.NoError(p.t, err).Required()
+	gt.Bool(p.t, acquired).False()
+	if err := p.JobRunRepository.RecordRuleFailure(ctx, key, lastRunAt, runID, traceID, errMsg, failure); err != nil {
+		return err
+	}
+	p.writes.Add(1)
+	p.afterWrite()
+	return nil
+}
+
+func (p *failureWriteProbe) RecordRun(ctx context.Context, key model.JobRunKey, status model.JobRunStatus, lastRunAt time.Time, runID, traceID, errMsg string) error {
+	gt.Value(p.t, status).NotEqual(model.JobRunStatusFailed)
+	return p.JobRunRepository.RecordRun(ctx, key, status, lastRunAt, runID, traceID, errMsg)
+}
+
+type probedRepo struct {
+	interfaces.Repository
+	jobRun interfaces.JobRunRepository
+}
+
+func (r *probedRepo) JobRun() interfaces.JobRunRepository { return r.jobRun }
+
+// A failed attempt stores its outcome and the retry state in the write that
+// releases the lease. A manual run that succeeds the moment the lease is free
+// therefore has the last word: the stop it lifted is not written back over it.
+func TestRuleJob_AFailureIsStoredBeforeTheLeaseIsFreed(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		prep func(f *ruleFixture)
+	}{
+		{"after the post failed", func(f *ruleFixture) { f.setPostErr(slackErr("not_in_channel")) }},
+		{"before the post", func(f *ruleFixture) {
+			f.c.SlackChannelID = ""
+			_, err := f.repo.Case().Update(ctx, "ws", f.c)
+			gt.NoError(t, err).Required()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j := ruleJob(nil)
+			f := newRuleFixture(t, j, "")
+			tc.prep(f)
+			probe := &failureWriteProbe{JobRunRepository: f.repo.JobRun(), t: t, at: f.clock()}
+			probe.afterWrite = func() {
+				acquired, err := f.repo.JobRun().TryAcquireLease(ctx, f.key(), f.clock(), time.Minute)
+				gt.NoError(t, err).Required()
+				gt.Bool(t, acquired).True()
+				gt.NoError(t, f.repo.JobRun().RecordRun(ctx, f.key(), model.JobRunStatusSuccess, f.clock(), "manual", "tr-manual", "")).Required()
+			}
+			runner := job.NewJobRunner(job.RunnerDeps{
+				Repo: &probedRepo{Repository: f.repo, jobRun: probe}, Registry: f.registry, LLMClient: f.llm,
+				Executors:  map[model.JobStrategy]jobagent.JobExecutor{model.JobStrategySimple: f.exec},
+				RulePoster: f.poster,
+				Clock:      f.clock,
+			})
+
+			gt.Value(t, runner.Run(ctx, j, f.event())).NotNil()
+			gt.Number(t, probe.writes.Load()).Equal(int32(1))
+			run := f.run(t)
+			gt.Value(t, run.LastStatus).Equal(model.JobRunStatusSuccess)
+			gt.String(t, run.LastRunID).Equal("manual")
+			gt.Bool(t, run.Stopped).False()
+			gt.Number(t, run.FailureStreak).Equal(0)
+			gt.Bool(t, run.LastFailedAt.IsZero()).True()
 		})
 	}
 }

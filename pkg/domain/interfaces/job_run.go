@@ -91,11 +91,13 @@ type JobRunRepository interface {
 	// sweep to expire stale suspensions.
 	Suspend(ctx context.Context, key model.JobRunKey, runID string, suspendedAt time.Time) error
 
-	// SetFailureStreak stores a rule Job's retry state on the run record
-	// (JobRun.FailureStreak / LastFailedAt / Stopped), leaving every other
-	// field as it is. It returns ErrJobRunNotFound when no record exists: the
-	// caller writes it after RecordRun.
-	SetFailureStreak(ctx context.Context, key model.JobRunKey, streak int64, lastFailedAt time.Time, stopped bool) error
+	// RecordRuleFailure persists a FAILED rule run exactly as RecordRun does
+	// (outcome, lease release, suspension cleared) and stores the pair's retry
+	// state (JobRun.FailureStreak / LastFailedAt / Stopped) in the same write.
+	// It is one write so the lease is held until the retry state is stored: a
+	// manual run that could take the lease between two writes would succeed,
+	// clear the state, and then be overwritten as stopped by the second.
+	RecordRuleFailure(ctx context.Context, key model.JobRunKey, lastRunAt time.Time, runID, traceID, errMsg string, failure model.JobRunFailure) error
 }
 
 // JobRunLogRepository persists one *invocation* of a Job (= one Run)

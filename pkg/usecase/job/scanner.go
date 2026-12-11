@@ -169,6 +169,8 @@ func (s *ScheduledScanner) Scan(ctx context.Context) error {
 					LastRunAt:    last.LastRunAt,
 					ScheduledFor: NextFireTime(j.Events.Scheduled, last.LastRunAt, now),
 					RunCount:     last.RunCount,
+					LastFailedAt: last.LastFailedAt,
+					Stopped:      last.Stopped,
 				}
 				s.deps.Publisher.Publish(ctx, ev)
 				duePublished++

@@ -120,6 +120,35 @@ func TestScheduledScanner_PublishesDueJobs(t *testing.T) {
 	gt.Value(t, events[0].JobID).Equal(dueJob.ID)
 	// The run count travels with the event for the run condition.
 	gt.Number(t, events[0].RunCount).Equal(int64(1))
+	gt.Bool(t, events[0].LastFailedAt.IsZero()).True()
+	gt.Bool(t, events[0].Stopped).False()
+}
+
+// A rule Job's retry state travels with the event, so the runner can drop the
+// trigger of a stopped pair before it reads or writes anything.
+func TestScheduledScanner_CarriesTheRetryState(t *testing.T) {
+	ctx := context.Background()
+	repo, c := setupCase(t, "ws")
+	j := &model.Job{
+		ID:      "guideline",
+		Events:  model.JobEvents{Scheduled: &model.ScheduledEventConfig{Every: time.Minute}},
+		Actions: []model.JobAction{{Type: model.JobActionSlackPost, Text: "x"}},
+	}
+	registry := model.NewWorkspaceRegistry()
+	registry.Register(&model.WorkspaceEntry{Workspace: model.Workspace{ID: "ws"}, Jobs: []*model.Job{j}})
+
+	failedAt := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	gt.NoError(t, repo.JobRun().RecordRuleFailure(ctx, model.JobRunKey{WorkspaceID: "ws", CaseID: c.ID, JobID: j.ID},
+		time.Time{}, "", "", "boom", model.JobRunFailure{Streak: 3, At: failedAt, Stopped: true})).Required()
+
+	pub := &recordingPublisher{}
+	scanner := job.NewScheduledScanner(job.ScannerDeps{Repo: repo, Registry: registry, Publisher: pub})
+	gt.NoError(t, scanner.Scan(ctx)).Required()
+
+	events := pub.snapshot()
+	gt.Array(t, events).Length(1).Required()
+	gt.Bool(t, events[0].LastFailedAt.Equal(failedAt)).True()
+	gt.Bool(t, events[0].Stopped).True()
 }
 
 // TestScheduledScanner_PublishesOnlyDueJob pins the per-Job addressing: a

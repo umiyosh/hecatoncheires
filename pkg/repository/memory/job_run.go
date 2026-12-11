@@ -108,6 +108,16 @@ func (r *jobRunRepository) ReleaseLease(ctx context.Context, key model.JobRunKey
 }
 
 func (r *jobRunRepository) RecordRun(ctx context.Context, key model.JobRunKey, status model.JobRunStatus, lastRunAt time.Time, runID, traceID, errMsg string) error {
+	return r.recordRun(key, status, lastRunAt, runID, traceID, errMsg, nil)
+}
+
+func (r *jobRunRepository) RecordRuleFailure(ctx context.Context, key model.JobRunKey, lastRunAt time.Time, runID, traceID, errMsg string, failure model.JobRunFailure) error {
+	return r.recordRun(key, model.JobRunStatusFailed, lastRunAt, runID, traceID, errMsg, &failure)
+}
+
+// recordRun writes a terminal outcome under one lock; failure, when set, is
+// the rule retry state stored in the same write.
+func (r *jobRunRepository) recordRun(key model.JobRunKey, status model.JobRunStatus, lastRunAt time.Time, runID, traceID, errMsg string, failure *model.JobRunFailure) error {
 	if err := key.Validate(); err != nil {
 		return goerr.Wrap(err, "invalid job run key")
 	}
@@ -132,27 +142,16 @@ func (r *jobRunRepository) RecordRun(ctx context.Context, key model.JobRunKey, s
 		existing.LastFailedAt = time.Time{}
 		existing.Stopped = false
 	}
+	if failure != nil {
+		existing.FailureStreak = failure.Streak
+		existing.LastFailedAt = failure.At
+		existing.Stopped = failure.Stopped
+	}
 	existing.LeaseUntil = time.Time{}
 	// A terminal run is no longer awaiting input; clear any suspension.
 	existing.SuspendedRunID = ""
 	existing.SuspendedAt = time.Time{}
 	r.runs[key] = existing
-	return nil
-}
-
-func (r *jobRunRepository) SetFailureStreak(ctx context.Context, key model.JobRunKey, streak int64, lastFailedAt time.Time, stopped bool) error {
-	if err := key.Validate(); err != nil {
-		return goerr.Wrap(err, "invalid job run key")
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	existing, ok := r.runs[key]
-	if !ok {
-		return goerr.Wrap(interfaces.ErrJobRunNotFound, "job run not found")
-	}
-	existing.FailureStreak = streak
-	existing.LastFailedAt = lastFailedAt
-	existing.Stopped = stopped
 	return nil
 }
 
