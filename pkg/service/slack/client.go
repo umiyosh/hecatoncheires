@@ -825,6 +825,34 @@ func wrapSlackViewError(err error, msg, triggerID string) error {
 // the user-facing renderer can turn e.g. not_in_channel into an actionable
 // "invite the bot" message instead of the old generic failure text. extra
 // carries call-specific diagnostic values (thread_ts, broadcast, …).
+// permanentPostErrors are the chat.postMessage errors that a retry cannot
+// fix: the channel is gone or closed to the bot, or the bot's token or scopes
+// no longer allow posting. Rate limits and server errors are not here; they
+// pass on their own.
+var permanentPostErrors = map[string]bool{
+	"channel_not_found": true,
+	"not_in_channel":    true,
+	"is_archived":       true,
+	"missing_scope":     true,
+	"invalid_auth":      true,
+	"not_authed":        true,
+	"account_inactive":  true,
+	"token_revoked":     true,
+	"token_expired":     true,
+}
+
+// IsPermanentPostError reports whether err, returned by a post, carries a
+// Slack error that posting again cannot fix (permanentPostErrors). An error
+// with no Slack error code in its chain — a timeout, a connection failure, a
+// 5xx — is treated as transient.
+func IsPermanentPostError(err error) bool {
+	var resp slack.SlackErrorResponse
+	if errors.As(err, &resp) {
+		return permanentPostErrors[resp.Err]
+	}
+	return false
+}
+
 func wrapSlackPostError(err error, msg, channelID string, extra ...goerr.Option) error {
 	opts := append([]goerr.Option{goerr.V("channel_id", channelID)}, extra...)
 	var se slack.SlackErrorResponse

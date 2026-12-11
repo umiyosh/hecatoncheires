@@ -488,11 +488,7 @@ func (r *JobRunner) Run(ctx context.Context, j *model.Job, ev Event) error {
 	// the checks below — a live durable run, the deployment-wide slot limit
 	// that keeps agent runs under the LLM rate limits — do not apply to it.
 	if j.IsRule() {
-		var prevLastRunAt time.Time
-		if existing != nil {
-			prevLastRunAt = existing.LastRunAt
-		}
-		return r.runRule(ctx, j, ev, key, prevLastRunAt, sum)
+		return r.runRule(ctx, j, ev, key, existing, verdict.c, sum)
 	}
 
 	// Do not start a fresh run while a durable run of this Job is still live. The

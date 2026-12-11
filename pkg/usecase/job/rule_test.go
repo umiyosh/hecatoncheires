@@ -6,12 +6,16 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gollem-dev/gollem"
 	"github.com/gollem-dev/gollem/mock"
+	"github.com/m-mizutani/goerr/v2"
 	"github.com/m-mizutani/gt"
+	"github.com/robfig/cron/v3"
+	goslack "github.com/slack-go/slack"
 
 	"github.com/m-mizutani/hecatoncheires/pkg/adapter/policy"
 	"github.com/m-mizutani/hecatoncheires/pkg/domain/interfaces"
@@ -102,8 +106,10 @@ func newRuleFixture(t *testing.T, j *model.Job, threadTS string) *ruleFixture {
 	return f
 }
 
+// event is the scheduled trigger a sweep would raise now: it carries the run
+// record as stored, the way the scanner reads it.
 func (f *ruleFixture) event() job.Event {
-	return job.Event{
+	ev := job.Event{
 		Domain:      model.JobEventDomainScheduled,
 		WorkspaceID: "ws",
 		CaseID:      f.c.ID,
@@ -111,6 +117,41 @@ func (f *ruleFixture) event() job.Event {
 		ActorUserID: model.SystemActorID,
 		JobID:       "guideline",
 	}
+	if run, err := f.repo.JobRun().Get(context.Background(), f.key()); err == nil {
+		ev.LastRunAt, ev.RunCount = run.LastRunAt, run.RunCount
+	}
+	return ev
+}
+
+// manualEvent is a run an operator started by hand.
+func (f *ruleFixture) manualEvent() job.Event {
+	return job.Event{
+		Domain:      model.JobEventDomainManual,
+		WorkspaceID: "ws",
+		CaseID:      f.c.ID,
+		Timestamp:   f.clock(),
+		ActorUserID: "U-OPERATOR",
+		JobID:       "guideline",
+	}
+}
+
+func (f *ruleFixture) setPostErr(err error) {
+	f.poster.mu.Lock()
+	defer f.poster.mu.Unlock()
+	f.poster.rootErr = err
+}
+
+func (f *ruleFixture) setNow(at time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.now = at
+}
+
+func (f *ruleFixture) run(t *testing.T) *model.JobRun {
+	t.Helper()
+	run, err := f.repo.JobRun().Get(context.Background(), f.key())
+	gt.NoError(t, err).Required()
+	return run
 }
 
 func (f *ruleFixture) key() model.JobRunKey {
@@ -209,27 +250,14 @@ func TestRuleJob_NeverCallsTheLLM(t *testing.T) {
 // still sees "never ran" and posts again; once it succeeds, the Job stops.
 func TestRuleJob_SlackFailureIsRetriedOnTheNextTick(t *testing.T) {
 	ctx := context.Background()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "once.rego")
-	gt.NoError(t, os.WriteFile(path, []byte(`package job
-
-default run := false
-
-run if {
-	input.job.seconds_since_last_run == -1
-}
-`), 0o600)).Required()
-	pc, err := policy.New([]string{path})
-	gt.NoError(t, err).Required()
-
-	j := ruleJob(pc)
+	j := ruleJob(oncePolicy(t))
 	f := newRuleFixture(t, j, "")
 	uc := job.NewUseCase(f.registry, f.runner)
 	scanner := job.NewScheduledScanner(job.ScannerDeps{Repo: f.repo, Registry: f.registry, Publisher: uc})
 
 	// Tick 1: Slack refuses the post.
 	f.poster.mu.Lock()
-	f.poster.rootErr = errors.New("slack: channel_not_found")
+	f.poster.rootErr = errors.New("slack: internal_error")
 	f.poster.mu.Unlock()
 	gt.NoError(t, scanner.Scan(ctx)).Required()
 	async.Wait()
@@ -240,14 +268,16 @@ run if {
 	gt.Value(t, run.LastStatus).Equal(model.JobRunStatusFailed)
 	gt.Bool(t, run.LastRunAt.IsZero()).True()
 	gt.Number(t, run.RunCount).Equal(0)
-	gt.String(t, run.LastError).Contains("channel_not_found")
+	gt.String(t, run.LastError).Contains("internal_error")
+	gt.Number(t, run.FailureStreak).Equal(1)
+	gt.Bool(t, run.Stopped).False()
 	failedRunID := run.LastRunID
 
 	logs, err := f.repo.JobRunLog().List(ctx, f.key(), 10)
 	gt.NoError(t, err).Required()
 	gt.Array(t, logs).Length(1).Required()
 	gt.Value(t, logs[0].Stage).Equal(model.JobRunStageFailed)
-	gt.String(t, logs[0].Error).Contains("channel_not_found")
+	gt.String(t, logs[0].Error).Contains("internal_error")
 	gt.String(t, logs[0].RunID).Equal(failedRunID)
 	events, err := f.repo.JobRunEvent().List(ctx, f.key(), failedRunID)
 	gt.NoError(t, err).Required()
@@ -270,6 +300,8 @@ run if {
 	gt.Value(t, run.LastStatus).Equal(model.JobRunStatusSuccess)
 	gt.Bool(t, run.LastRunAt.Equal(f.clock())).True()
 	gt.Number(t, run.RunCount).Equal(1)
+	gt.Number(t, run.FailureStreak).Equal(0)
+	gt.Bool(t, run.LastFailedAt.IsZero()).True()
 
 	// Tick 3: it ran, so the condition keeps it from posting again.
 	f.advance(time.Minute)
@@ -319,6 +351,9 @@ func TestRuleJob_WithoutAPosterFailsWithoutAdvancing(t *testing.T) {
 	gt.Bool(t, run.LastRunAt.IsZero()).True()
 	gt.Number(t, run.RunCount).Equal(0)
 	gt.String(t, run.LastError).Contains("no slack poster")
+	// Nothing a retry can do supplies a poster: the pair is stopped at once.
+	gt.Bool(t, run.Stopped).True()
+	gt.Number(t, run.FailureStreak).Equal(1)
 	f.assertNoAgent(t)
 }
 
@@ -356,4 +391,261 @@ func TestRuleJob_IsNotHeldBackByTheConcurrencyLimit(t *testing.T) {
 	run, err := f.repo.JobRun().Get(ctx, f.key())
 	gt.NoError(t, err).Required()
 	gt.Value(t, run.LastStatus).Equal(model.JobRunStatusSuccess)
+}
+
+// slackErr is a Slack API refusal as the Slack client returns it: wrapped,
+// with the response in the chain.
+func slackErr(code string) error {
+	return goerr.Wrap(goslack.SlackErrorResponse{Err: code}, "failed to post Slack message")
+}
+
+// oncePolicy is the "has not run on this Case yet" condition the one-time
+// Jobs use.
+func oncePolicy(t *testing.T) model.JobConditionEvaluator {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "once.rego")
+	gt.NoError(t, os.WriteFile(path, []byte(`package job
+
+default run := false
+
+run if {
+	input.job.seconds_since_last_run == -1
+}
+`), 0o600)).Required()
+	pc, err := policy.New([]string{path})
+	gt.NoError(t, err).Required()
+	return pc
+}
+
+// Several triggers for the same pair — sweeps on two instances reading the
+// same run record, a created event delivered twice — run at once and post the
+// text once.
+func TestRuleJob_DuplicateTriggersPostOnce(t *testing.T) {
+	ctx := context.Background()
+	j := ruleJob(oncePolicy(t))
+	f := newRuleFixture(t, j, "")
+	ev := f.event()
+	created := job.Event{
+		Domain: model.JobEventDomainCase, CaseLifecycle: model.CaseLifecycleCreated,
+		WorkspaceID: "ws", CaseID: f.c.ID, Timestamp: f.clock(), JobID: "guideline",
+	}
+
+	var wg sync.WaitGroup
+	for i := range 6 {
+		trigger := ev
+		if i%2 == 1 {
+			trigger = created
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			gt.NoError(t, f.runner.Run(ctx, j, trigger))
+		}()
+	}
+	wg.Wait()
+
+	gt.Array(t, f.poster.snapshot()).Length(1)
+	gt.Number(t, f.run(t).RunCount).Equal(1)
+
+	// Triggers raised from the same stale reading after the run finished are
+	// dropped too.
+	gt.NoError(t, f.runner.Run(ctx, j, ev)).Required()
+	gt.NoError(t, f.runner.Run(ctx, j, created)).Required()
+	gt.Array(t, f.poster.snapshot()).Length(1)
+}
+
+// A post Slack refuses for good stops the pair after one attempt.
+func TestRuleJob_PermanentPostFailureStopsThePair(t *testing.T) {
+	for _, code := range []string{"not_in_channel", "is_archived", "channel_not_found", "missing_scope", "invalid_auth"} {
+		t.Run(code, func(t *testing.T) {
+			ctx := context.Background()
+			j := ruleJob(nil)
+			f := newRuleFixture(t, j, "")
+			f.setPostErr(slackErr(code))
+
+			gt.Value(t, f.runner.Run(ctx, j, f.event())).NotNil()
+			run := f.run(t)
+			gt.Value(t, run.LastStatus).Equal(model.JobRunStatusFailed)
+			gt.Bool(t, run.Stopped).True()
+			gt.Number(t, run.FailureStreak).Equal(1)
+			gt.Bool(t, run.LastFailedAt.Equal(f.clock())).True()
+			gt.Bool(t, run.LastRunAt.IsZero()).True()
+
+			// Later triggers are skipped without a post and without a record.
+			for range 3 {
+				f.advance(time.Minute)
+				gt.NoError(t, f.runner.Run(ctx, j, f.event())).Required()
+			}
+			gt.Array(t, f.poster.snapshot()).Length(1)
+			logs, err := f.repo.JobRunLog().List(ctx, f.key(), 10)
+			gt.NoError(t, err).Required()
+			gt.Array(t, logs).Length(1)
+			gt.Bool(t, f.run(t).LastFailedAt.Equal(f.clock().Add(-3*time.Minute))).True()
+		})
+	}
+}
+
+// A Case with no Slack channel cannot be posted to by retrying either.
+func TestRuleJob_CaseWithoutAChannelStopsThePair(t *testing.T) {
+	ctx := context.Background()
+	j := ruleJob(nil)
+	f := newRuleFixture(t, j, "")
+	f.c.SlackChannelID = ""
+	_, err := f.repo.Case().Update(ctx, "ws", f.c)
+	gt.NoError(t, err).Required()
+
+	gt.Value(t, f.runner.Run(ctx, j, f.event())).NotNil()
+	run := f.run(t)
+	gt.String(t, run.LastError).Contains("no slack channel")
+	gt.Bool(t, run.Stopped).True()
+
+	f.advance(time.Minute)
+	gt.NoError(t, f.runner.Run(ctx, j, f.event())).Required()
+	gt.Array(t, f.poster.snapshot()).Length(0)
+	gt.Number(t, f.run(t).FailureStreak).Equal(1)
+}
+
+// A transient failure is retried on the next trigger, up to three attempts in a
+// row; then the pair stops. An `every` Job has no later window, so it stays
+// stopped however much time passes, until someone runs it by hand.
+func TestRuleJob_RepeatedTransientFailuresStopAfterThree(t *testing.T) {
+	ctx := context.Background()
+	j := ruleJob(nil)
+	f := newRuleFixture(t, j, "")
+	f.setPostErr(slackErr("internal_error"))
+
+	for i := range 3 {
+		gt.Value(t, f.runner.Run(ctx, j, f.event())).NotNil()
+		run := f.run(t)
+		gt.Number(t, run.FailureStreak).Equal(int64(i + 1))
+		gt.Value(t, run.Stopped).Equal(i == 2)
+		f.advance(time.Minute)
+	}
+	gt.Array(t, f.poster.snapshot()).Length(3)
+
+	f.advance(24 * time.Hour)
+	gt.NoError(t, f.runner.Run(ctx, j, f.event())).Required()
+	gt.Array(t, f.poster.snapshot()).Length(3)
+
+	// A manual run is attempted regardless, and its success clears the stop.
+	f.setPostErr(nil)
+	gt.NoError(t, f.runner.Run(ctx, j, f.manualEvent())).Required()
+	gt.Array(t, f.poster.snapshot()).Length(4)
+	run := f.run(t)
+	gt.Value(t, run.LastStatus).Equal(model.JobRunStatusSuccess)
+	gt.Bool(t, run.Stopped).False()
+	gt.Number(t, run.FailureStreak).Equal(0)
+	gt.Number(t, run.RunCount).Equal(1)
+}
+
+// A success in the middle of a streak resets it, so only failures in a row
+// count toward the limit.
+func TestRuleJob_SuccessResetsTheFailureStreak(t *testing.T) {
+	ctx := context.Background()
+	j := ruleJob(nil)
+	f := newRuleFixture(t, j, "")
+
+	for _, step := range []bool{false, false, true, false, false} {
+		if step {
+			f.setPostErr(nil)
+			gt.NoError(t, f.runner.Run(ctx, j, f.event())).Required()
+		} else {
+			f.setPostErr(slackErr("internal_error"))
+			gt.Value(t, f.runner.Run(ctx, j, f.event())).NotNil()
+		}
+		f.advance(time.Minute)
+	}
+
+	run := f.run(t)
+	gt.Number(t, run.FailureStreak).Equal(2)
+	gt.Bool(t, run.Stopped).False()
+	gt.Array(t, f.poster.snapshot()).Length(5)
+}
+
+// A Job on a cron schedule stops only for the current window: once the
+// schedule fires again, the streak starts over.
+func TestRuleJob_CronJobRetriesAgainInTheNextWindow(t *testing.T) {
+	ctx := context.Background()
+	daily, err := cron.ParseStandard("0 0 * * *")
+	gt.NoError(t, err).Required()
+	j := ruleJob(nil)
+	j.Events.Scheduled = &model.ScheduledEventConfig{Cron: daily, CronExpr: "0 0 * * *"}
+	f := newRuleFixture(t, j, "")
+	f.setNow(time.Date(2026, 12, 14, 0, 5, 0, 0, time.UTC))
+	f.setPostErr(slackErr("internal_error"))
+
+	for range 3 {
+		gt.Value(t, f.runner.Run(ctx, j, f.event())).NotNil()
+		f.advance(time.Minute)
+	}
+	gt.Bool(t, f.run(t).Stopped).True()
+
+	// Later the same day: still stopped.
+	f.setNow(time.Date(2026, 12, 14, 23, 59, 0, 0, time.UTC))
+	gt.NoError(t, f.runner.Run(ctx, j, f.event())).Required()
+	gt.Array(t, f.poster.snapshot()).Length(3)
+
+	// The next day's window: attempted again, and the failure starts a new
+	// streak of one instead of adding to the stopped one.
+	f.setNow(time.Date(2026, 12, 15, 0, 1, 0, 0, time.UTC))
+	gt.Value(t, f.runner.Run(ctx, j, f.event())).NotNil()
+	gt.Array(t, f.poster.snapshot()).Length(4)
+	run := f.run(t)
+	gt.Number(t, run.FailureStreak).Equal(1)
+	gt.Bool(t, run.Stopped).False()
+
+	f.setPostErr(nil)
+	f.advance(time.Minute)
+	gt.NoError(t, f.runner.Run(ctx, j, f.event())).Required()
+	gt.Array(t, f.poster.snapshot()).Length(5)
+	gt.Number(t, f.run(t).FailureStreak).Equal(0)
+}
+
+// countingCaseRepo counts Case reads.
+type countingCaseRepo struct {
+	interfaces.CaseRepository
+	gets *atomic.Int32
+}
+
+func (r countingCaseRepo) Get(ctx context.Context, workspaceID string, id int64) (*model.Case, error) {
+	r.gets.Add(1)
+	return r.CaseRepository.Get(ctx, workspaceID, id)
+}
+
+type caseCountingRepo struct {
+	interfaces.Repository
+	gets atomic.Int32
+}
+
+func (r *caseCountingRepo) Case() interfaces.CaseRepository {
+	return countingCaseRepo{CaseRepository: r.Repository.Case(), gets: &r.gets}
+}
+
+// The Case the condition was judged on is the one posted to: a run reads it
+// once, not once for the condition and again for the post.
+func TestRuleJob_ReadsTheCaseOnce(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		cond model.JobConditionEvaluator
+	}{
+		{"with a condition", &recordingCondition{run: true}},
+		{"without a condition", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j := ruleJob(tc.cond)
+			f := newRuleFixture(t, j, "")
+			repo := &caseCountingRepo{Repository: f.repo}
+			runner := job.NewJobRunner(job.RunnerDeps{
+				Repo: repo, Registry: f.registry, LLMClient: f.llm,
+				Executors:  map[model.JobStrategy]jobagent.JobExecutor{model.JobStrategySimple: f.exec},
+				RulePoster: f.poster,
+				Clock:      f.clock,
+			})
+
+			gt.NoError(t, runner.Run(ctx, j, f.event())).Required()
+			gt.Array(t, f.poster.snapshot()).Length(1)
+			gt.Number(t, repo.gets.Load()).Equal(int32(1))
+		})
+	}
 }

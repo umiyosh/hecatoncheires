@@ -395,7 +395,8 @@ no need to match message strings:
 | `failed` | Any failure, including a prepare-stage one that never reached the executor. |
 | `suspended` | An interactive run asked the user and paused. |
 | `skipped_condition` | The Job's run condition (`[job.condition]`) returned `run = false` for this case. Nothing was written, so the case is evaluated again on the next sweep. A condition that could not be evaluated is reported as `failed` instead. |
-| `skipped_lease` | Another runner held the `(workspace, case, job)` lease. |
+| `skipped_lease` | Another runner held the `(workspace, case, job)` lease, or a scheduled trigger found that the Job ran on the case after the sweep that raised it had read the run record (a sweep on another instance, a second tick). |
+| `skipped_stopped` | A [rule Job](configuration.md#fixed-actions-jobactions) stopped on this case: its post failed in a way a retry cannot fix, or failed three times in a row. Nothing was written. It ends on a success (a manual run is attempted even while stopped), or, for a `cron` Job, when the schedule fires again. |
 | `skipped_suspended` | Stepped aside for a genuinely open question. |
 | `skipped_running` | A durable run of the same `(workspace, case, job)` was still live. Expected on every tick of a Job that takes longer than the sweep interval — the lease is released as soon as the run is recorded, so this, not the lease, is what keeps a long run from being started twice. |
 | `skipped_slots_full` | Refused by the deployment-wide concurrency gate. |
@@ -443,7 +444,7 @@ its walk returns without a summary instead of waiting).
 for. `started` counts the attempts that reached the executor.
 `completed` / `failed` / `suspended` / `skipped_slots_full` /
 `skipped_lease` / `skipped_suspended` / `skipped_running` /
-`skipped_condition` are always present, zero included. `elapsed_ms` covers the whole sweep; `settled` is `false`
+`skipped_condition` / `skipped_stopped` are always present, zero included. `elapsed_ms` covers the whole sweep; `settled` is `false`
 when the wait was given up on, which marks the counts as partial.
 
 With the gate enabled the line adds `slot_limit`, `slot_busy_ms` (the

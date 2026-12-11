@@ -76,8 +76,9 @@ type JobRunRepository interface {
 	// caller's clock at the moment the run completed — repositories do not
 	// stamp it themselves. runID identifies the specific JobRunLog produced
 	// by this run and is mirrored into JobRun.LastRunID for cross-reference.
-	// A SUCCESS also adds one to JobRun.RunCount in the same write; a FAILED
-	// outcome leaves it alone.
+	// A SUCCESS also adds one to JobRun.RunCount and clears the rule retry
+	// state (FailureStreak, LastFailedAt, Stopped) in the same write; a FAILED
+	// outcome leaves both alone.
 	RecordRun(ctx context.Context, key model.JobRunKey, status model.JobRunStatus, lastRunAt time.Time, runID, traceID, errMsg string) error
 
 	// Suspend marks the (workspace, case, job) as awaiting user input for
@@ -89,6 +90,12 @@ type JobRunRepository interface {
 	// suspendedAt is the caller's clock, used later by the unanswered-run
 	// sweep to expire stale suspensions.
 	Suspend(ctx context.Context, key model.JobRunKey, runID string, suspendedAt time.Time) error
+
+	// SetFailureStreak stores a rule Job's retry state on the run record
+	// (JobRun.FailureStreak / LastFailedAt / Stopped), leaving every other
+	// field as it is. It returns ErrJobRunNotFound when no record exists: the
+	// caller writes it after RecordRun.
+	SetFailureStreak(ctx context.Context, key model.JobRunKey, streak int64, lastFailedAt time.Time, stopped bool) error
 }
 
 // JobRunLogRepository persists one *invocation* of a Job (= one Run)

@@ -48,6 +48,10 @@ const (
 	// outcomeSkippedCondition is a trigger the Job's run condition
 	// ([job.condition]) excluded for its Case. Nothing was written for it.
 	outcomeSkippedCondition runOutcome = "skipped_condition"
+	// outcomeSkippedStopped is a rule Job trigger for a pair whose posts were
+	// stopped: a failure a retry cannot fix, or ruleRetryLimit failures in a
+	// row. Nothing was written for it.
+	outcomeSkippedStopped runOutcome = "skipped_stopped"
 	// outcomeSkippedStale is a resume whose run is no longer awaiting input
 	// (already answered, completed, or expired). It cannot appear in a sweep
 	// summary: a resume is only ever triggered by a question submit, never by
@@ -219,6 +223,7 @@ func (s *tickStats) logAttrs(now time.Time, settled bool) []slog.Attr {
 		slog.Int("skipped_suspended", s.outcomes[outcomeSkippedSuspended]),
 		slog.Int("skipped_running", s.outcomes[outcomeSkippedRunning]),
 		slog.Int("skipped_condition", s.outcomes[outcomeSkippedCondition]),
+		slog.Int("skipped_stopped", s.outcomes[outcomeSkippedStopped]),
 		slog.Int64("elapsed_ms", elapsedMs),
 		slog.Bool("settled", settled),
 	}

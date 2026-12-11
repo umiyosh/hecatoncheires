@@ -299,8 +299,11 @@ func TestJob_Validate_Rule(t *testing.T) {
 	})
 
 	rejected := map[string]func(j *model.Job){
-		"unknown action type":    func(j *model.Job) { j.Actions = []model.JobAction{{Type: "invite", Text: "x"}} },
-		"empty action text":      func(j *model.Job) { j.Actions = []model.JobAction{{Type: model.JobActionSlackPost}} },
+		"unknown action type": func(j *model.Job) { j.Actions = []model.JobAction{{Type: "invite", Text: "x"}} },
+		"empty action text":   func(j *model.Job) { j.Actions = []model.JobAction{{Type: model.JobActionSlackPost}} },
+		"blank action text": func(j *model.Job) {
+			j.Actions = []model.JobAction{{Type: model.JobActionSlackPost, Text: " \n\t \n"}}
+		},
 		"more than one action":   func(j *model.Job) { j.Actions = append(append([]model.JobAction{}, ok.Actions...), ok.Actions...) },
 		"prompt with actions":    func(j *model.Job) { j.Prompt = "x" },
 		"planexec with actions":  func(j *model.Job) { j.Strategy = model.JobStrategyPlanexec },
@@ -322,6 +325,7 @@ func TestJob_Validate_Rule(t *testing.T) {
 func TestJobAction_Validate(t *testing.T) {
 	gt.NoError(t, model.JobAction{Type: model.JobActionSlackPost, Text: "x"}.Validate())
 	gt.Error(t, model.JobAction{Type: model.JobActionSlackPost}.Validate())
+	gt.Error(t, model.JobAction{Type: model.JobActionSlackPost, Text: "  \n  "}.Validate())
 	gt.Error(t, model.JobAction{Type: "", Text: "x"}.Validate())
 	gt.Bool(t, model.JobActionSlackPost.IsValid()).True()
 	gt.Bool(t, model.JobActionType("slack_mention").IsValid()).False()

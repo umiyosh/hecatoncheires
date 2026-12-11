@@ -222,11 +222,41 @@ func (r *jobRunRepository) RecordRun(ctx context.Context, key model.JobRunKey, s
 			// Read and written in one transaction, so two runs finishing at
 			// once cannot both add to the same starting value.
 			run.RunCount++
+			run.FailureStreak = 0
+			run.LastFailedAt = time.Time{}
+			run.Stopped = false
 		}
 		run.LeaseUntil = time.Time{}
 		// A terminal run is no longer awaiting input; clear any suspension.
 		run.SuspendedRunID = ""
 		run.SuspendedAt = time.Time{}
+		if err := tx.Set(docRef, &run); err != nil {
+			return goerr.Wrap(err, "tx set job run")
+		}
+		return nil
+	})
+}
+
+func (r *jobRunRepository) SetFailureStreak(ctx context.Context, key model.JobRunKey, streak int64, lastFailedAt time.Time, stopped bool) error {
+	if err := key.Validate(); err != nil {
+		return goerr.Wrap(err, "invalid job run key")
+	}
+	docRef := r.doc(key)
+	return r.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+		snap, err := tx.Get(docRef)
+		if err != nil {
+			if status.Code(err) == codes.NotFound {
+				return goerr.Wrap(interfaces.ErrJobRunNotFound, "job run not found")
+			}
+			return goerr.Wrap(err, "tx get job run")
+		}
+		var run model.JobRun
+		if decErr := snap.DataTo(&run); decErr != nil {
+			return goerr.Wrap(decErr, "decode existing job run")
+		}
+		run.FailureStreak = streak
+		run.LastFailedAt = lastFailedAt
+		run.Stopped = stopped
 		if err := tx.Set(docRef, &run); err != nil {
 			return goerr.Wrap(err, "tx set job run")
 		}

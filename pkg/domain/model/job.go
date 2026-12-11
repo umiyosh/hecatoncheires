@@ -2,6 +2,7 @@ package model
 
 import (
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/m-mizutani/goerr/v2"
@@ -250,7 +251,9 @@ func (a JobAction) Validate() error {
 		return goerr.New("job action type is invalid",
 			goerr.V("type", string(a.Type)))
 	}
-	if a.Text == "" {
+	// A text of only spaces and newlines posts a message that says nothing,
+	// so it is refused at startup like an empty one.
+	if strings.TrimSpace(a.Text) == "" {
 		return goerr.New("job action text is empty",
 			goerr.V("type", string(a.Type)))
 	}

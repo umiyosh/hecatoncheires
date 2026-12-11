@@ -128,12 +128,31 @@ func (r *jobRunRepository) RecordRun(ctx context.Context, key model.JobRunKey, s
 	existing.LastTraceID = traceID
 	if status == model.JobRunStatusSuccess {
 		existing.RunCount++
+		existing.FailureStreak = 0
+		existing.LastFailedAt = time.Time{}
+		existing.Stopped = false
 	}
 	existing.LeaseUntil = time.Time{}
 	// A terminal run is no longer awaiting input; clear any suspension.
 	existing.SuspendedRunID = ""
 	existing.SuspendedAt = time.Time{}
 	r.runs[key] = existing
+	return nil
+}
+
+func (r *jobRunRepository) SetFailureStreak(ctx context.Context, key model.JobRunKey, streak int64, lastFailedAt time.Time, stopped bool) error {
+	if err := key.Validate(); err != nil {
+		return goerr.Wrap(err, "invalid job run key")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	existing, ok := r.runs[key]
+	if !ok {
+		return goerr.Wrap(interfaces.ErrJobRunNotFound, "job run not found")
+	}
+	existing.FailureStreak = streak
+	existing.LastFailedAt = lastFailedAt
+	existing.Stopped = stopped
 	return nil
 }
 

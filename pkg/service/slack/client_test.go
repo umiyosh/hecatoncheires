@@ -838,3 +838,50 @@ func TestGetConversationRepliesAndHistory_AttachmentOnlyBody(t *testing.T) {
 	gt.String(t, history[0].Text).Equal(wantBody)
 	gt.String(t, history[1].Text).Equal("already implemented")
 }
+
+func TestIsPermanentPostError(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/chat.postMessage", func(w http.ResponseWriter, r *http.Request) {
+		gt.NoError(t, r.ParseForm()).Required()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"ok":false,"error":%q}`, r.Form.Get("channel"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	svc, err := slack.NewWithAPIURLForTest("xoxb-test", srv.URL+"/")
+	gt.NoError(t, err).Required()
+	ctx := context.Background()
+
+	// The fake answers with the channel id as the Slack error code, so each
+	// case drives one code through the real post path and its wrapping.
+	cases := []struct {
+		code      string
+		permanent bool
+	}{
+		{"channel_not_found", true},
+		{"not_in_channel", true},
+		{"is_archived", true},
+		{"missing_scope", true},
+		{"invalid_auth", true},
+		{"not_authed", true},
+		{"account_inactive", true},
+		{"token_revoked", true},
+		{"token_expired", true},
+		{"internal_error", false},
+		{"fatal_error", false},
+		{"service_unavailable", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.code, func(t *testing.T) {
+			_, err := svc.PostMessage(ctx, tc.code, nil, "hello")
+			gt.Value(t, err).NotNil().Required()
+			gt.Value(t, slack.IsPermanentPostError(err)).Equal(tc.permanent)
+		})
+	}
+
+	t.Run("an error with no Slack error code is transient", func(t *testing.T) {
+		gt.Bool(t, slack.IsPermanentPostError(goerr.New("connection reset"))).False()
+		gt.Bool(t, slack.IsPermanentPostError(nil)).False()
+	})
+}

@@ -1865,7 +1865,8 @@ because a rule Job posts no session log in the first place.
 
 - **Where it posts.** A thread-mode case gets the text as a reply in its case
   thread; a channel-mode case gets it as a new message in its channel. A case
-  with no Slack channel fails the run.
+  with no Slack channel fails the run, and stops the Job on that case (see
+  below).
 - **What it records.** Each run writes the same run record an agent run does, so
   it appears on the case's agent page with its outcome (the strategy column reads
   *Simple*; there is no event timeline beyond a `RUN_ERROR` on failure).
@@ -1874,10 +1875,35 @@ because a rule Job posts no session log in the first place.
   one Slack call.
 - **A failed post does not count as a run.** The failure is recorded (`FAILED`,
   with Slack's error), but `job.last_run_at` keeps its previous value — empty
-  when the Job never ran on the case — and `job.run_count` is not increased. A scheduled rule Job is therefore due again
-  on the next tick, and a condition that reads
-  `input.job.seconds_since_last_run == -1` still sees "never ran", so the post
-  is retried until it succeeds or the condition stops selecting the case.
+  when the Job never ran on the case — and `job.run_count` is not increased. A
+  scheduled rule Job is therefore due again on the next tick, and a condition
+  that reads `input.job.seconds_since_last_run == -1` still sees "never ran",
+  so a failure that may pass is retried on the next tick.
+- **Retries are bounded, and some failures are not retried at all.** A failure
+  that retrying cannot fix stops the Job on that case at once: the case has no
+  Slack channel, no Slack client is configured, or Slack answers
+  `channel_not_found`, `not_in_channel`, `is_archived`, `missing_scope`,
+  `invalid_auth`, `not_authed`, `account_inactive`, `token_revoked` or
+  `token_expired`. Any other failure (a rate limit, a Slack server error, a
+  timeout) is retried, and three failures in a row stop it. A stopped Job is
+  skipped on that case without writing anything (`skipped_stopped` in the
+  [run log](operations.md#job-run-finished--one-line-per-run-attempt)); its
+  last run on the case page stays `FAILED` with the error that stopped it.
+  - A Job on an `every` schedule, or on case events, stays stopped until it
+    succeeds on that case. Run it by hand from the case page once the cause is
+    fixed: a manual run is attempted even when the Job is stopped, and a success
+    clears the stop.
+  - A Job on a `cron` schedule is stopped only until its schedule fires again.
+    A weekday-morning reminder that failed three times today is attempted
+    afresh tomorrow morning, with a new count.
+  - A success clears the count, so only failures in a row add up.
+- **A trigger runs once, however many deliver it.** Two instances sweeping at
+  the same minute, or a case event delivered twice, can raise the same
+  `(job, case)` trigger more than once. Only one holds the lease at a time, and
+  the one that takes it second sees the run record the first one wrote: a
+  scheduled trigger read before that run is dropped, and a case-event trigger's
+  condition is judged again on the new record. A Job whose condition reads
+  `input.job.seconds_since_last_run == -1` therefore posts once.
 - **A lifecycle-triggered rule Job has no next tick.** A Job on
   `events.case = { on = ["closed"] }` fires once per transition; if that post
   fails, the failure stays recorded and nothing retries it. Run the Job by hand

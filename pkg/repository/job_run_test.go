@@ -317,6 +317,63 @@ func runJobRunRepositoryTest(t *testing.T, newRepo func(t *testing.T) interfaces
 		gt.Bool(t, got.LeaseUntil.After(now)).True()
 	})
 
+	t.Run("SetFailureStreak stores the retry state and a success clears it", func(t *testing.T) {
+		repo := newRepo(t)
+		key := model.JobRunKey{
+			WorkspaceID: fmt.Sprintf("ws-%d", time.Now().UnixNano()),
+			CaseID:      time.Now().UnixNano(),
+			JobID:       "failure-streak",
+		}
+		now := time.Now().UTC().Truncate(time.Millisecond)
+
+		err := repo.JobRun().SetFailureStreak(ctx, key, 1, now, false)
+		gt.Error(t, err).Is(interfaces.ErrJobRunNotFound)
+
+		gt.NoError(t, repo.JobRun().RecordRun(ctx, key, model.JobRunStatusSuccess, now, "run-1", "tr-1", "")).Required()
+		gt.NoError(t, repo.JobRun().RecordRun(ctx, key, model.JobRunStatusFailed, now, "run-2", "tr-2", "boom")).Required()
+		failedAt := now.Add(time.Minute)
+		gt.NoError(t, repo.JobRun().SetFailureStreak(ctx, key, 3, failedAt, true)).Required()
+
+		got, err := repo.JobRun().Get(ctx, key)
+		gt.NoError(t, err).Required()
+		gt.Number(t, got.FailureStreak).Equal(3)
+		gt.Bool(t, got.LastFailedAt.Equal(failedAt)).True()
+		gt.Bool(t, got.Stopped).True()
+		// Everything else is left as RecordRun wrote it.
+		gt.Value(t, got.LastStatus).Equal(model.JobRunStatusFailed)
+		gt.String(t, got.LastRunID).Equal("run-2")
+		gt.String(t, got.LastError).Equal("boom")
+		gt.Number(t, got.RunCount).Equal(1)
+		gt.Bool(t, got.LastRunAt.Equal(now)).True()
+
+		gt.NoError(t, repo.JobRun().RecordRun(ctx, key, model.JobRunStatusSuccess, now.Add(2*time.Minute), "run-3", "tr-3", "")).Required()
+		got, err = repo.JobRun().Get(ctx, key)
+		gt.NoError(t, err).Required()
+		gt.Number(t, got.FailureStreak).Equal(0)
+		gt.Bool(t, got.LastFailedAt.IsZero()).True()
+		gt.Bool(t, got.Stopped).False()
+		gt.Number(t, got.RunCount).Equal(2)
+	})
+
+	t.Run("a failed RecordRun keeps the retry state", func(t *testing.T) {
+		repo := newRepo(t)
+		key := model.JobRunKey{
+			WorkspaceID: fmt.Sprintf("ws-%d", time.Now().UnixNano()),
+			CaseID:      time.Now().UnixNano(),
+			JobID:       "failure-streak-kept",
+		}
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		gt.NoError(t, repo.JobRun().RecordRun(ctx, key, model.JobRunStatusFailed, now, "run-1", "tr-1", "boom")).Required()
+		gt.NoError(t, repo.JobRun().SetFailureStreak(ctx, key, 2, now, false)).Required()
+		gt.NoError(t, repo.JobRun().RecordRun(ctx, key, model.JobRunStatusFailed, now, "run-2", "tr-2", "boom")).Required()
+
+		got, err := repo.JobRun().Get(ctx, key)
+		gt.NoError(t, err).Required()
+		gt.Number(t, got.FailureStreak).Equal(2)
+		gt.Bool(t, got.LastFailedAt.Equal(now)).True()
+		gt.Bool(t, got.Stopped).False()
+	})
+
 	t.Run("invalid key surfaces error", func(t *testing.T) {
 		repo := newRepo(t)
 		_, err := repo.JobRun().Get(ctx, model.JobRunKey{})

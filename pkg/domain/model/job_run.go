@@ -85,6 +85,18 @@ type JobRun struct {
 	// reads it as job.run_count to stop a repeating Job after N runs.
 	RunCount int64
 
+	// FailureStreak, LastFailedAt and Stopped are a rule Job's retry state on
+	// this Case (SetFailureStreak). FailureStreak counts the failed attempts
+	// since the last success, or since the Job's cron schedule last fired
+	// after a failure; LastFailedAt is the latest of them. Stopped is set when
+	// an attempt failed in a way a retry cannot fix, or when the streak
+	// reached the retry limit; the runner then leaves the pair alone until a
+	// success, or, for a cron-scheduled Job, until the schedule fires again.
+	// A SUCCESS clears all three.
+	FailureStreak int64
+	LastFailedAt  time.Time
+	Stopped       bool
+
 	// LeaseUntil is the wall-clock time at which the current run lock
 	// expires. Zero value means no live lease (= idle). A lease may be
 	// reclaimed by another acquirer once LeaseUntil < now (clock
