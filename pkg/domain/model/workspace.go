@@ -56,6 +56,9 @@ type WorkspaceEntry struct {
 	// mode. Configured via TOML [case.prompts].mention; empty when unset.
 	CaseMentionPrompt string
 	Jobs              []*Job // Event-driven agent jobs loaded from workspace TOML
+	// Calendar is the [calendar] business-day calendar a Job run condition
+	// counts business days with. Nil counts Monday to Friday in UTC.
+	Calendar *BusinessCalendar
 
 	// CaseMode selects channel-per-case (default) or thread-per-case binding.
 	CaseMode CaseMode

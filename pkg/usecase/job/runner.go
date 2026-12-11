@@ -268,6 +268,11 @@ type RunnerDeps struct {
 	// remaining strategies move over.
 	Durable *DurableRuntime
 
+	// ChannelDescriber reads the Case channel's archive state for a Job run
+	// condition. Nil leaves `input.channel` null, which a policy reads as "no
+	// channel information".
+	ChannelDescriber ChannelDescriber
+
 	// NewRunID generates a fresh RunID for each Run. nil → UUIDv7.
 	NewRunID func() string
 	// NewTraceID generates a fresh TraceID for each Run. nil → UUIDv7.
@@ -375,6 +380,18 @@ func (r *JobRunner) Run(ctx context.Context, j *model.Job, ev Event) error {
 		outcome:     outcomeFailed,
 	}
 	defer func() { r.emitRunSummary(ctx, sum) }()
+
+	// The run condition is checked before anything is written: a pair it
+	// excludes takes no lease, no slot and no run record, so LastRunAt stays
+	// where it was and the next trigger evaluates it afresh.
+	allowed, err := r.conditionAllows(ctx, j, ev)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		sum.outcome = outcomeSkippedCondition
+		return nil
+	}
 
 	lease := r.deps.LeaseDuration
 	if lease <= 0 {

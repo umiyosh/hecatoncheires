@@ -115,6 +115,19 @@ var (
 	// values, ...). The Rego error is joined to it.
 	ErrAuthzPolicyTrialFailed = goerr.New("[authz] policy failed a trial evaluation")
 
+	// --- Job run condition ([job.condition]) and [calendar] ---
+
+	// ErrJobConditionPolicyEmpty is returned when [job.condition] is present
+	// but lists no policy path, or lists an empty one.
+	ErrJobConditionPolicyEmpty = goerr.New("[job.condition] policy must list at least one non-empty path")
+	// ErrJobConditionTrialFailed is returned when a compiled [job.condition]
+	// policy errors while being evaluated against the sample input at load
+	// time. The Rego error is joined to it.
+	ErrJobConditionTrialFailed = goerr.New("[job.condition] policy failed a trial evaluation")
+	// ErrInvalidCalendar is returned when [calendar] names an unknown time
+	// zone or a holiday that is not a YYYY-MM-DD date.
+	ErrInvalidCalendar = goerr.New("invalid [calendar] section")
+
 	// --- Global config ([[workspace_group]]) ---
 
 	// ErrMissingWorkspaceGroupID is returned when a [[workspace_group]] omits id.

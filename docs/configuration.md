@@ -1450,6 +1450,7 @@ prompt = "Post a status digest to the case Slack channel."
 | `reflection`  | bool     | no       | Defaults to `false`. Set `true` to run a post-execution reflection pass after a successful run. See *Reflection* below. |
 | `llm_model`   | string   | no       | Reference name of an `[[llm_model]]` entry in the global config (its `alias`, or its `model`). Empty uses the deployment's default model. A name no entry defines fails at startup and in `validate`. See *Model definitions* below. |
 | `budget_usd`  | float    | no       | Amount in USD one run of this Job may spend, sub-agents included, before it is told to conclude. It is **not** a bound on what the run is charged — see [cli.md](./cli.md#agent-runtime-budgets) for the three things spent on top of it. Omitted (or `0`) uses the deployment's default budget. See *Model definitions* below. |
+| `condition`   | table    | no       | `policy = ["path.rego", ...]`. A Rego policy deciding, per case, whether the Job runs at all. Omitted means the Job always runs. See *Run conditions* below. |
 | `events.case` | table    | (\*)     | `on = ["created" \| "closed", ...]`. Always an array. |
 | `events.scheduled` | table | (\*)   | Exactly one of `every = "1h"` or `cron = "0 9 * * *"`. |
 
@@ -1640,6 +1641,95 @@ The operational mechanics of the sweep — concurrency leasing, duplicate
 suppression, the `tick` CLI vs. the HTTP hook — are covered in
 [Operations → Agent Jobs operations](operations.md#agent-jobs-operations).
 
+### Run conditions (`[job.condition]`)
+
+A Job fires on every matching case by default. A run condition lets the Job
+skip a case **before the agent starts**, so a case that has nothing to do costs
+no LLM call. The condition is a [Rego](https://www.openpolicyagent.org/docs/latest/policy-language/)
+policy, evaluated once per `(job, case)` pair:
+
+```toml
+[[job]]
+id = "progress_check"
+events.scheduled = { every = "15m" }
+prompt_file = "prompts/progress_check.md"
+
+[job.condition]
+policy = ["policies/progress_check.rego"]
+```
+
+`policy` lists files or directories. A relative path is resolved against the
+directory of this config file; a directory is read recursively and every `.rego`
+file in it is loaded. An empty list or an empty
+path fails at config load time.
+
+The policy declares `package job` and a boolean rule `run`. The Job runs on the
+case only when `run` is `true`; a missing or `false` `run` skips it. Other rules
+in the package are ignored, so helpers can live beside `run`.
+
+```rego
+package job
+
+default run := false
+
+# Run on a case that is less than three days old, has new messages since the
+# last run, and whose channel is public and still open.
+run if {
+	input.case.seconds_since_created <= 72 * 3600
+	input.case.new_message_count > 0
+	not input.case.is_private
+	not input.channel.archived
+}
+```
+
+#### The `input` document
+
+Every elapsed figure is computed from `now`, so a policy never reads the clock
+and an `opa test` can pin the moment it judges.
+
+| Key | Type | Meaning |
+|-----|------|---------|
+| `now` | string | Evaluation time, RFC3339 in UTC. |
+| `job.id` | string | The Job's id. |
+| `job.last_run_at` | string | End of the Job's last run on this case, RFC3339 in UTC; empty when it never ran here. |
+| `job.seconds_since_last_run` | number | `-1` when the Job never ran on this case. |
+| `event.domain` | string | `case` or `scheduled`. |
+| `event.lifecycle` | string | `created` / `closed` for the `case` domain; empty otherwise. |
+| `case.id`, `case.title`, `case.status`, `case.board_status` | | As stored on the case. |
+| `case.is_private`, `case.is_test` | boolean | As stored on the case. |
+| `case.reporter_id`, `case.assignee_ids` | string, list | Slack user ids. |
+| `case.fields` | object | Field id → stored value: a string for `text` / `select` / `user` / `url` / `date` (RFC3339), a number for `number`, a list of strings for `multi-select` / `multi-user`. |
+| `case.created_at` | string | RFC3339 in UTC. |
+| `case.seconds_since_created` | number | Time since the case was created. |
+| `case.business_days_since_created` | number | Business days (see [Business Calendar](#business-calendar-calendar)) since the case was created. The creation day itself is not counted. |
+| `case.business_days_since_date` | object | Date field id → business days since the date it holds, for every date field with a value. A date field recording when an incident was resolved is how a policy reads "N business days after resolution". |
+| `case.new_message_count` | number | Channel messages stored since the Job's last run on this case (every stored message when it never ran), counted up to `100`. The bot's own posts are not stored, so they never count. |
+| `channel` | object or null | The case's Slack channel as Slack reports it now: `id`, `name`, `archived`. `null` when the case has no channel or the deployment has no Slack client. |
+
+#### Behaviour
+
+- **Scheduled and lifecycle runs are both checked.** A run started by hand from
+  the Web UI is not: running a Job by hand is an explicit decision.
+- **A skipped case leaves no record.** Nothing is written, `last_run_at` does not
+  move, and the case is evaluated again on the next sweep. The sweep's
+  `job tick summary` counts the skips as `skipped_condition`, and each skip emits
+  a `job run finished` line with that outcome ([Operations](operations.md#agent-jobs-operations)).
+- **An evaluation that fails skips the case** and reports the error. So does a
+  failure to read the channel from Slack: a condition that cannot be evaluated
+  never lets the Job run.
+- Each evaluation of a case with a channel makes one Slack `conversations.info`
+  call and one read of the stored channel messages. With a short `every` and
+  many open cases, that is the price of the check.
+- **At load time** the policy is evaluated against two sample inputs (a case with
+  a channel and one without). A policy that does not compile, or whose
+  evaluation errors (a `run` that is assigned conflicting values, for instance),
+  fails the load. `POST /api/validate/db` checks the section's shape but, since
+  it reads no file, does not compile the policy.
+
+Test a policy with `opa test` and fixed inputs before deploying it: the input
+document above is stable, and a policy that never reads the clock gives the same
+answer for the same input.
+
 ### Inspecting a Case's Jobs (Web UI)
 
 A Case's **Agent** page (`/ws/{workspace}/cases/{id}/agent`) surfaces an
@@ -1812,6 +1902,30 @@ mutation. Drafts cannot carry agent settings (they have no Slack
 channel and no Job runs against them).
 
 ---
+
+## Business Calendar (`[calendar]`)
+
+Defines the working days a Job run condition counts in
+`case.business_days_since_created` and `case.business_days_since_date` (see
+[Run conditions](#run-conditions-jobcondition)). Optional; without it, days are
+counted in UTC with Monday to Friday as working days.
+
+```toml
+[calendar]
+timezone = "Asia/Tokyo"
+holidays = ["2027-01-01", "2027-01-11"]
+```
+
+| Key | Type | Meaning |
+|-----|------|---------|
+| `timezone` | string | IANA time zone the days are counted in. Empty means UTC. |
+| `holidays` | list of strings | Dates (`YYYY-MM-DD`) that are not working days, in addition to Saturdays and Sundays. |
+
+A day counts when it is a working day after the starting day, up to and
+including today: a case created on Friday has `0` business days on Saturday and
+Sunday and `1` on Monday. An unknown time zone or a malformed date fails at
+config load time. The list is not extended automatically, so add the next year's
+holidays before it begins.
 
 ## Authorization Section (`[authz]`)
 

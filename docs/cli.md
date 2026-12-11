@@ -491,6 +491,12 @@ They are **not detected** — which is different from not implemented:
   so such a Case is neither invisible nor stuck. That is the same acceptance
   as for a removed field definition. A due date itself has no configured
   vocabulary for a later config change to invalidate.
+- **A Job's `[job.condition]` and the workspace `[calendar]`.** A run condition
+  is evaluated afresh on every sweep from the Case as it is stored now, and a
+  skipped Case writes nothing; the calendar only feeds that evaluation. Neither
+  leaves a value on any entity, so changing either cannot make stored data
+  inconsistent. A policy that no longer compiles is reported by `validate`
+  itself and refused at startup.
 - **`[authz]` workspace policies.** A policy decides who may access a workspace
   at request time; no stored entity records that decision or any value derived
   from the policy. Changing the policy therefore cannot leave persisted data

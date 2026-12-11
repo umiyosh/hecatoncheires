@@ -147,3 +147,20 @@ func TestTickStats_ContextRoundTrip(t *testing.T) {
 	ctx := job.WithTickStatsForTest(context.Background(), stats)
 	gt.Value(t, job.TickStatsFromForTest(ctx)).Equal(stats)
 }
+
+// A pair the Job's run condition excluded is counted on its own line, apart
+// from the infrastructure skips, and never as a started run.
+func TestTickStats_CountsConditionSkips(t *testing.T) {
+	start := time.Date(2026, 8, 4, 9, 0, 0, 0, time.UTC)
+	stats := job.NewTickStatsForTest(start)
+	job.TickStatsAddDueForTest(stats)
+	job.TickStatsAddDueForTest(stats)
+	scheduled := string(model.JobEventDomainScheduled)
+	job.TickStatsRecordOutcomeForTest(stats, scheduled, job.OutcomeSkippedConditionForTest, "", 0, 0)
+	job.TickStatsRecordOutcomeForTest(stats, scheduled, job.OutcomeSkippedConditionForTest, "", 0, 0)
+
+	attrs := attrValues(job.TickStatsLogAttrsForTest(stats, start.Add(time.Second), true))
+	gt.Value(t, attrs["skipped_condition"].Int64()).Equal(int64(2))
+	gt.Value(t, attrs["started"].Int64()).Equal(int64(0))
+	gt.Value(t, attrs["skipped_lease"].Int64()).Equal(int64(0))
+}

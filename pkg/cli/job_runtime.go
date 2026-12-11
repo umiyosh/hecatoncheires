@@ -654,6 +654,8 @@ func buildJobRuntime(deps jobRuntimeDeps) (*job.UseCase, *job.JobRunner, error) 
 	// emits a question fails loudly at the Interactor (it has no surface).
 	if deps.SlackService != nil {
 		deps2.InteractionPoster = deps.SlackService
+		// A Job run condition reads whether the case channel was archived.
+		deps2.ChannelDescriber = deps.SlackService
 	}
 	// Deployment-wide concurrency gate on scheduled runs. `serve` builds it before
 	// the Kernel (it is also the Kernel's slot gate) and hands the same instance

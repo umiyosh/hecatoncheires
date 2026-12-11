@@ -354,6 +354,7 @@ type AppConfig struct {
 	Memo      *MemoSection        `toml:"memo"`
 	Jobs      []JobSection        `toml:"job"`
 	Authz     *AuthzSection       `toml:"authz"`
+	Calendar  *CalendarSection    `toml:"calendar"`
 }
 
 // MemoSection represents the [memo] section in a TOML config. When omitted
@@ -388,7 +389,10 @@ type ActionStatusConfigRow struct {
 type WorkspaceConfig struct {
 	// AuthzPolicy is the compiled [authz] policy, nil when the section is absent
 	// or when the document was parsed without a BaseDir (structural validation).
-	AuthzPolicy          interfaces.PolicyClient
+	AuthzPolicy interfaces.PolicyClient
+	// Calendar is the [calendar] business-day calendar, nil when the section
+	// is absent.
+	Calendar             *model.BusinessCalendar
 	ID                   string
 	Name                 string
 	Description          string
@@ -670,6 +674,10 @@ func (a *AppConfig) Validate() error {
 	// path is unknown here); the file read happens in parseWorkspaceConfig.
 	if _, err := a.resolveJobs(""); err != nil {
 		return goerr.Wrap(err, "invalid [[job]] section")
+	}
+
+	if _, err := a.Calendar.toModel(); err != nil {
+		return goerr.Wrap(err, "invalid [calendar] section")
 	}
 
 	// [slack] mode / channel and [case.status] validation. Resolve eagerly so
@@ -1120,6 +1128,11 @@ func parseWorkspaceConfig(src WorkspaceConfigSource) (*WorkspaceConfig, error) {
 		return nil, goerr.Wrap(err, "failed to load [authz] policy", goerr.V(ConfigPathKey, path))
 	}
 
+	calendar, err := appCfg.Calendar.toModel()
+	if err != nil {
+		return nil, goerr.Wrap(err, "failed to load [calendar]", goerr.V(ConfigPathKey, path))
+	}
+
 	caseMode := model.CaseMode(appCfg.Slack.Mode).Normalize()
 	caseTrigger := model.CaseTrigger(appCfg.Slack.Trigger).Normalize()
 	caseSummary := model.CaseSummaryStyle(appCfg.Slack.CaseSummary).Normalize()
@@ -1205,6 +1218,7 @@ func parseWorkspaceConfig(src WorkspaceConfigSource) (*WorkspaceConfig, error) {
 
 	return &WorkspaceConfig{
 		AuthzPolicy:          authzPolicy,
+		Calendar:             calendar,
 		ID:                   wsID,
 		Name:                 wsName,
 		Description:          appCfg.Workspace.Description,
@@ -1318,6 +1332,7 @@ func BuildWorkspaceRegistry(workspaceConfigs []*WorkspaceConfig) *model.Workspac
 			CaseCreatePrompt:        wc.CaseCreatePrompt,
 			CaseMentionPrompt:       wc.CaseMentionPrompt,
 			Jobs:                    wc.Jobs,
+			Calendar:                wc.Calendar,
 			CaseMode:                wc.CaseMode,
 			CaseTrigger:             wc.CaseTrigger,
 			CaseSummary:             wc.CaseSummary,

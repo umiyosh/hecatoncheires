@@ -71,6 +71,10 @@ type JobSection struct {
 	// budget.
 	BudgetUSD float64          `toml:"budget_usd"`
 	Events    JobEventsSection `toml:"events"`
+	// Condition, when present, is the Rego policy that decides per Case
+	// whether a case-event or scheduled trigger runs this Job. See
+	// JobConditionSection.
+	Condition *JobConditionSection `toml:"condition"`
 }
 
 // JobEventsSection mirrors the `events.<domain> = { ... }` map. At least
@@ -139,6 +143,11 @@ func (s *JobSection) Validate(baseDir string) (*model.Job, error) {
 		return nil, goerr.Wrap(err, "invalid job budget", goerr.V("job_id", s.ID))
 	}
 
+	condition, err := s.Condition.compile(baseDir, s.ID)
+	if err != nil {
+		return nil, goerr.Wrap(err, "invalid job condition", goerr.V("job_id", s.ID))
+	}
+
 	job := &model.Job{
 		ID:          s.ID,
 		Name:        s.Name,
@@ -152,6 +161,7 @@ func (s *JobSection) Validate(baseDir string) (*model.Job, error) {
 		LLMModel:    s.LLMModel,
 		Budget:      budget,
 		Events:      *events,
+		Condition:   condition,
 	}
 	// In structural-validation mode (baseDir == "") the prompt lives in a
 	// prompt_file we deliberately did not read, so job.Prompt is empty and

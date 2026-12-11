@@ -45,6 +45,9 @@ const (
 	// outcomeSkippedSlotsFull is a scheduled trigger refused by the
 	// deployment-wide concurrency gate.
 	outcomeSkippedSlotsFull runOutcome = "skipped_slots_full"
+	// outcomeSkippedCondition is a trigger the Job's run condition
+	// ([job.condition]) excluded for its Case. Nothing was written for it.
+	outcomeSkippedCondition runOutcome = "skipped_condition"
 	// outcomeSkippedStale is a resume whose run is no longer awaiting input
 	// (already answered, completed, or expired). It cannot appear in a sweep
 	// summary: a resume is only ever triggered by a question submit, never by
@@ -215,6 +218,7 @@ func (s *tickStats) logAttrs(now time.Time, settled bool) []slog.Attr {
 		slog.Int("skipped_lease", s.outcomes[outcomeSkippedLease]),
 		slog.Int("skipped_suspended", s.outcomes[outcomeSkippedSuspended]),
 		slog.Int("skipped_running", s.outcomes[outcomeSkippedRunning]),
+		slog.Int("skipped_condition", s.outcomes[outcomeSkippedCondition]),
 		slog.Int64("elapsed_ms", elapsedMs),
 		slog.Bool("settled", settled),
 	}

@@ -289,6 +289,12 @@ type Job struct {
 	// Events maps the event domains this Job subscribes to. Validate
 	// guarantees at least one non-nil entry.
 	Events JobEvents
+
+	// Condition, when non-nil, is the compiled [job.condition] policy that
+	// decides, before any LLM call, whether a case-event or scheduled trigger
+	// runs this Job on a given Case. Nil runs the Job on every Case its events
+	// select. A manual run from the web UI is not subject to it.
+	Condition JobConditionEvaluator
 }
 
 // ListensCase reports whether the Job subscribes to the given case lifecycle.

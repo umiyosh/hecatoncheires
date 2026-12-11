@@ -394,6 +394,7 @@ no need to match message strings:
 | `completed` | Reached the executor and finished without error. |
 | `failed` | Any failure, including a prepare-stage one that never reached the executor. |
 | `suspended` | An interactive run asked the user and paused. |
+| `skipped_condition` | The Job's run condition (`[job.condition]`) returned `run = false` for this case. Nothing was written, so the case is evaluated again on the next sweep. A condition that could not be evaluated is reported as `failed` instead. |
 | `skipped_lease` | Another runner held the `(workspace, case, job)` lease. |
 | `skipped_suspended` | Stepped aside for a genuinely open question. |
 | `skipped_running` | A durable run of the same `(workspace, case, job)` was still live. Expected on every tick of a Job that takes longer than the sweep interval — the lease is released as soon as the run is recorded, so this, not the lease, is what keeps a long run from being started twice. |
@@ -439,8 +440,8 @@ its walk returns without a summary instead of waiting).
 `due_total` counts the `(job, case)` pairs the sweep raised an event
 for. `started` counts the attempts that reached the executor.
 `completed` / `failed` / `suspended` / `skipped_slots_full` /
-`skipped_lease` / `skipped_suspended` / `skipped_running` are always
-present, zero included. `elapsed_ms` covers the whole sweep; `settled` is `false`
+`skipped_lease` / `skipped_suspended` / `skipped_running` /
+`skipped_condition` are always present, zero included. `elapsed_ms` covers the whole sweep; `settled` is `false`
 when the wait was given up on, which marks the counts as partial.
 
 With the gate enabled the line adds `slot_limit`, `slot_busy_ms` (the
