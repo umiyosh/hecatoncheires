@@ -187,7 +187,7 @@ func (r *Recorder) Finish(ctx context.Context, execErr error) {
 	if finErr := r.repo.JobRunLog().Finish(ctx, r.log); finErr != nil {
 		errutil.Handle(ctx, finErr, "runtrace: finish run log")
 	}
-	if recErr := r.repo.JobRun().RecordRun(ctx, r.key, status, endedAt, r.log.RunID, r.log.TraceID, r.log.Error, true); recErr != nil {
+	if recErr := r.repo.JobRun().RecordRun(ctx, r.key, status, endedAt, r.log.RunID, r.log.TraceID, r.log.Error); recErr != nil {
 		errutil.Handle(ctx, recErr, "runtrace: record run summary")
 	}
 }

@@ -32,6 +32,17 @@ type JobConditionInput struct {
 	Channel *JobConditionChannel `json:"channel"`
 }
 
+// JobConditionReads says which parts of JobConditionInput that cost a call
+// of their own a condition policy refers to. Everything else in the input is
+// built from the Case and the run record, which are read anyway.
+type JobConditionReads struct {
+	// Channel is input.channel: one Slack conversations.info request.
+	Channel bool
+	// NewMessageCount is input.case.new_message_count: one query of the
+	// Case's stored messages.
+	NewMessageCount bool
+}
+
 // JobConditionJob describes the Job being considered.
 type JobConditionJob struct {
 	ID string `json:"id"`
@@ -40,8 +51,8 @@ type JobConditionJob struct {
 	LastRunAt string `json:"last_run_at"`
 	// SecondsSinceLastRun is -1 when the Job never ran on this Case.
 	SecondsSinceLastRun int64 `json:"seconds_since_last_run"`
-	// RunCount is how many runs of this Job have taken place on this Case.
-	// A run this condition kept away is not counted.
+	// RunCount is how many runs of this Job have succeeded on this Case. A
+	// run this condition kept away, and a failed run, are not counted.
 	RunCount int64 `json:"run_count"`
 }
 

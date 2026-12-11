@@ -295,6 +295,11 @@ type Job struct {
 	// runs this Job on a given Case. Nil runs the Job on every Case its events
 	// select. A manual run from the web UI is not subject to it.
 	Condition JobConditionEvaluator
+
+	// ConditionReads names the parts of the condition input whose values cost
+	// a call of their own that Condition's policy refers to; the runner
+	// builds only those. Nil means unknown, and every part is built.
+	ConditionReads *JobConditionReads
 }
 
 // ListensCase reports whether the Job subscribes to the given case lifecycle.

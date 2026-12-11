@@ -3547,11 +3547,17 @@ func TestJobRunner_RunCount(t *testing.T) {
 			Executors: map[model.JobStrategy]jobagent.JobExecutor{model.JobStrategySimple: exec},
 		})
 	}
+	// Each event carries the run record as a sweep would have read it.
 	ev := func(caseID int64) job.Event {
-		return job.Event{
+		e := job.Event{
 			Domain: model.JobEventDomainScheduled, WorkspaceID: "ws", CaseID: caseID,
 			Timestamp: time.Now().UTC(), JobID: j.ID,
 		}
+		run, err := repo.JobRun().Get(ctx, model.JobRunKey{WorkspaceID: "ws", CaseID: caseID, JobID: j.ID})
+		if err == nil {
+			e.LastRunAt, e.RunCount = run.LastRunAt, run.RunCount
+		}
+		return e
 	}
 	runCount := func(caseID int64) int64 {
 		run, err := repo.JobRun().Get(ctx, model.JobRunKey{WorkspaceID: "ws", CaseID: caseID, JobID: j.ID})
@@ -3564,6 +3570,9 @@ func TestJobRunner_RunCount(t *testing.T) {
 
 	failing := &traceDrivingExecutor{err: errors.New("llm unavailable")}
 	gt.Value(t, newRunnerWith(failing).Run(ctx, j, ev(c.ID))).NotNil()
+	gt.Number(t, runCount(c.ID)).Equal(int64(1))
+
+	gt.NoError(t, newRunnerWith(&recordingExecutor{}).Run(ctx, j, ev(c.ID))).Required()
 	gt.Number(t, runCount(c.ID)).Equal(int64(2))
 
 	// No such case: the run fails while loading it, before anything ran.
@@ -3573,4 +3582,37 @@ func TestJobRunner_RunCount(t *testing.T) {
 	gt.NoError(t, err).Required()
 	gt.Value(t, run.LastStatus).Equal(model.JobRunStatusFailed)
 	gt.Number(t, run.RunCount).Equal(int64(0))
+}
+
+// A scheduled trigger raised on a run record that has since moved — a second
+// sweep on another instance raising the same pair — is dropped under the
+// lease, condition or not.
+func TestJobRunner_StaleScheduledTriggerIsDropped(t *testing.T) {
+	ctx := context.Background()
+	j := &model.Job{
+		ID:     "digest",
+		Prompt: "digest {{.Case.Title}}",
+		Events: model.JobEvents{Scheduled: &model.ScheduledEventConfig{Every: time.Hour}},
+	}
+	repo, c := setupCase(t, "ws")
+	registry := model.NewWorkspaceRegistry()
+	registry.Register(&model.WorkspaceEntry{Workspace: model.Workspace{ID: "ws"}, Jobs: []*model.Job{j}})
+	exec := &recordingExecutor{}
+	runner := job.NewJobRunner(job.RunnerDeps{
+		Repo: repo, Registry: registry, LLMClient: inertLLM(),
+		Executors: map[model.JobStrategy]jobagent.JobExecutor{model.JobStrategySimple: exec},
+	})
+	// Both sweeps read "never ran".
+	ev := job.Event{
+		Domain: model.JobEventDomainScheduled, WorkspaceID: "ws", CaseID: c.ID,
+		Timestamp: time.Now().UTC(), JobID: j.ID,
+	}
+
+	gt.NoError(t, runner.Run(ctx, j, ev)).Required()
+	gt.NoError(t, runner.Run(ctx, j, ev)).Required()
+
+	gt.Number(t, exec.calls.Load()).Equal(int32(1))
+	run, err := repo.JobRun().Get(ctx, model.JobRunKey{WorkspaceID: "ws", CaseID: c.ID, JobID: j.ID})
+	gt.NoError(t, err).Required()
+	gt.Number(t, run.RunCount).Equal(int64(1))
 }

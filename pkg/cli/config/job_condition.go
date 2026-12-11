@@ -56,26 +56,27 @@ type jobConditionTrial struct {
 }
 
 // compile resolves Policy against baseDir, compiles it, and trial-evaluates
-// it. A nil section returns (nil, nil): the Job runs unconditionally.
-// baseDir == "" selects structural-validation mode: the paths are checked for
-// emptiness only and no file is read, so it also returns (nil, nil).
-func (s *JobConditionSection) compile(baseDir, jobID string) (model.JobConditionEvaluator, error) {
+// it. It also returns which of the input's costly parts the policy refers to
+// (see model.JobConditionReads). A nil section returns nils: the Job runs
+// unconditionally. baseDir == "" selects structural-validation mode: the paths
+// are checked for emptiness only and no file is read, so it also returns nils.
+func (s *JobConditionSection) compile(baseDir, jobID string) (model.JobConditionEvaluator, *model.JobConditionReads, error) {
 	if s == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if len(s.Policy) == 0 {
-		return nil, goerr.Wrap(ErrJobConditionPolicyEmpty, "[job.condition] policy lists no path")
+		return nil, nil, goerr.Wrap(ErrJobConditionPolicyEmpty, "[job.condition] policy lists no path")
 	}
 	for i, p := range s.Policy {
 		if p == "" {
-			return nil, goerr.Wrap(ErrJobConditionPolicyEmpty, "[job.condition] policy has an empty path", goerr.V("index", i))
+			return nil, nil, goerr.Wrap(ErrJobConditionPolicyEmpty, "[job.condition] policy has an empty path", goerr.V("index", i))
 		}
 	}
 	// A document submitted over HTTP has no directory of its own; reading its
 	// paths against the server's filesystem would turn config submission into
 	// an arbitrary file read (see WorkspaceConfigSource.BaseDir).
 	if baseDir == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	paths := make([]string, len(s.Policy))
@@ -88,16 +89,24 @@ func (s *JobConditionSection) compile(baseDir, jobID string) (model.JobCondition
 	}
 	pc, err := policy.New(paths)
 	if err != nil {
-		return nil, goerr.Wrap(err, "failed to compile job condition policy", goerr.V("policy", s.Policy))
+		return nil, nil, goerr.Wrap(err, "failed to compile job condition policy", goerr.V("policy", s.Policy))
 	}
 
 	for _, t := range jobConditionTrialInputs(jobID) {
 		var res model.JobConditionResult
 		if err := pc.Query(context.Background(), model.JobConditionQuery, t.input, &res); err != nil {
-			return nil, goerr.Wrap(errors.Join(ErrJobConditionTrialFailed, err),
+			return nil, nil, goerr.Wrap(errors.Join(ErrJobConditionTrialFailed, err),
 				"job condition policy failed a trial evaluation",
 				goerr.V("policy", s.Policy), goerr.V("trial", t.name))
 		}
 	}
-	return pc, nil
+	refs, err := policy.ReferencedInputs(paths)
+	if err != nil {
+		return nil, nil, goerr.Wrap(err, "failed to read job condition policy references", goerr.V("policy", s.Policy))
+	}
+	reads := &model.JobConditionReads{
+		Channel:         refs.Reads("channel"),
+		NewMessageCount: refs.Reads("case", "new_message_count"),
+	}
+	return pc, reads, nil
 }

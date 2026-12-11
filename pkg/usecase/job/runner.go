@@ -272,6 +272,10 @@ type RunnerDeps struct {
 	// condition. Nil leaves `input.channel` null, which a policy reads as "no
 	// channel information".
 	ChannelDescriber ChannelDescriber
+	// ChannelStateTTL is how long a channel state read for a run condition is
+	// reused by later sweeps on this process (see channelStateCache). 0 keeps
+	// nothing: every sweep asks Slack once per channel it needs.
+	ChannelStateTTL time.Duration
 
 	// NewRunID generates a fresh RunID for each Run. nil → UUIDv7.
 	NewRunID func() string
@@ -302,6 +306,9 @@ func (d *RunnerDeps) executorFor(strategy model.JobStrategy) (job.JobExecutor, e
 // outcome.
 type JobRunner struct {
 	deps RunnerDeps
+	// channels remembers the channel states run conditions read, for
+	// RunnerDeps.ChannelStateTTL.
+	channels channelStateCache
 }
 
 // NewJobRunner builds a JobRunner. The caller retains ownership of the
@@ -384,11 +391,11 @@ func (r *JobRunner) Run(ctx context.Context, j *model.Job, ev Event) error {
 	// The run condition is checked before anything is written: a pair it
 	// excludes takes no lease, no slot and no run record, so LastRunAt stays
 	// where it was and the next trigger evaluates it afresh.
-	allowed, err := r.conditionAllows(ctx, j, ev)
+	verdict, err := r.checkCondition(ctx, j, ev, nil)
 	if err != nil {
 		return err
 	}
-	if !allowed {
+	if !verdict.allowed {
 		sum.outcome = outcomeSkippedCondition
 		return nil
 	}
@@ -433,6 +440,28 @@ func (r *JobRunner) Run(ctx context.Context, j *model.Job, ev Event) error {
 		return goerr.Wrap(getErr, "check job run suspension state before run",
 			goerr.V("job_id", j.ID), goerr.V("case_id", ev.CaseID))
 	}
+	// The trigger was judged before the lease, on the run record as it was
+	// read then. A run of the same pair that finished in between — a second
+	// tick on another instance, a lifecycle event delivered twice — makes
+	// that judgement stale, and acting on it would run (and post) twice.
+	// A scheduled trigger is dropped: it was raised because the record it
+	// carries made the Job due, and the next sweep reads the new one. A
+	// condition is judged again on the record as it is now.
+	if ev.Domain == model.JobEventDomainScheduled && !lastRunAtOf(existing).Equal(ev.LastRunAt) {
+		sum.outcome = outcomeSkippedLease
+		return nil
+	}
+	if verdict.evaluated && !verdict.judgedOn(existing) {
+		verdict, err = r.checkCondition(ctx, j, ev, runStateOf(existing))
+		if err != nil {
+			return err
+		}
+		if !verdict.allowed {
+			sum.outcome = outcomeSkippedCondition
+			return nil
+		}
+	}
+
 	if existing != nil && existing.IsSuspended() {
 		// A suspension is recorded. If it is genuinely active (the user still
 		// has an open question within the timeout), skip this trigger so the
@@ -951,7 +980,7 @@ func (r *JobRunner) finishRun(
 	if execErr != nil {
 		jobRunStatus = model.JobRunStatusFailed
 	}
-	if recErr := r.deps.Repo.JobRun().RecordRun(ctx, key, jobRunStatus, endedAt, runID, traceID, logRec.Error, true); recErr != nil {
+	if recErr := r.deps.Repo.JobRun().RecordRun(ctx, key, jobRunStatus, endedAt, runID, traceID, logRec.Error); recErr != nil {
 		if execErr != nil {
 			return goerr.Wrap(execErr, "job failed (and record-run also failed)",
 				goerr.V("record_run_error", recErr.Error()))
@@ -1534,6 +1563,15 @@ func (r *JobRunner) maybeReflect(ctx context.Context, j *model.Job, c *model.Cas
 	}
 }
 
+// lastRunAtOf returns when run last ran; the zero time for a pair that never
+// ran.
+func lastRunAtOf(run *model.JobRun) time.Time {
+	if run == nil {
+		return time.Time{}
+	}
+	return run.LastRunAt
+}
+
 // recordPrepareFailure writes a FAILED outcome to the JobRun lock doc
 // for failures that happened before the JobRunLog was created (workspace
 // load, case load, action load, prompt assembly). There is no
@@ -1544,7 +1582,7 @@ func (r *JobRunner) recordPrepareFailure(ctx context.Context, key model.JobRunKe
 	if cause != nil {
 		msg = cause.Error()
 	}
-	if recErr := r.deps.Repo.JobRun().RecordRun(ctx, key, model.JobRunStatusFailed, r.clock(), "", "", msg, false); recErr != nil {
+	if recErr := r.deps.Repo.JobRun().RecordRun(ctx, key, model.JobRunStatusFailed, r.clock(), "", "", msg); recErr != nil {
 		return goerr.Wrap(cause, "job failed in prepare stage (and record-run also failed)",
 			goerr.V("record_run_error", recErr.Error()))
 	}

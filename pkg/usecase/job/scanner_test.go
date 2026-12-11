@@ -101,7 +101,7 @@ func TestScheduledScanner_PublishesDueJobs(t *testing.T) {
 	// Seed a last-run timestamp two hours ago so the job is due.
 	gt.NoError(t, repo.JobRun().RecordRun(ctx, model.JobRunKey{
 		WorkspaceID: "ws", CaseID: caseA.ID, JobID: dueJob.ID,
-	}, model.JobRunStatusSuccess, time.Now().UTC().Add(-2*time.Hour), "", "", "", true)).Required()
+	}, model.JobRunStatusSuccess, time.Now().UTC().Add(-2*time.Hour), "", "", "")).Required()
 
 	pub := &recordingPublisher{}
 	scanner := job.NewScheduledScanner(job.ScannerDeps{
@@ -313,10 +313,10 @@ func TestScheduledScanner_PublishesOnlyDueJob(t *testing.T) {
 	dailyLast := time.Now().UTC().Add(-time.Hour)      // not due: every=24h
 	gt.NoError(t, repo.JobRun().RecordRun(ctx, model.JobRunKey{
 		WorkspaceID: "ws", CaseID: caseA.ID, JobID: hourly.ID,
-	}, model.JobRunStatusSuccess, hourlyLast, "", "", "", true)).Required()
+	}, model.JobRunStatusSuccess, hourlyLast, "", "", "")).Required()
 	gt.NoError(t, repo.JobRun().RecordRun(ctx, model.JobRunKey{
 		WorkspaceID: "ws", CaseID: caseA.ID, JobID: daily.ID,
-	}, model.JobRunStatusSuccess, dailyLast, "", "", "", true)).Required()
+	}, model.JobRunStatusSuccess, dailyLast, "", "", "")).Required()
 
 	pub := &recordingPublisher{}
 	scanner := job.NewScheduledScanner(job.ScannerDeps{
@@ -360,7 +360,7 @@ func TestScheduledScanner_SkipsNotYetDue(t *testing.T) {
 	// Last run was just now — not due.
 	gt.NoError(t, repo.JobRun().RecordRun(ctx, model.JobRunKey{
 		WorkspaceID: "ws", CaseID: caseA.ID, JobID: j.ID,
-	}, model.JobRunStatusSuccess, time.Now().UTC(), "", "", "", true)).Required()
+	}, model.JobRunStatusSuccess, time.Now().UTC(), "", "", "")).Required()
 
 	pub := &recordingPublisher{}
 	scanner := job.NewScheduledScanner(job.ScannerDeps{

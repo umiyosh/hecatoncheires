@@ -40,6 +40,12 @@ import (
 // stays configurable from the caller per project convention.
 const jobReflectionLoopMax = 20
 
+// jobConditionChannelStateTTL bounds how long a run condition reuses a
+// conversations.info answer this process already read. Every minute's sweep would otherwise ask Slack
+// once per open Case channel, which the Slack app's shared rate limit cannot
+// absorb; a channel archived meanwhile is seen within this span.
+const jobConditionChannelStateTTL = 5 * time.Minute
+
 // Timing of the deployment-wide Job concurrency slots. Fixed here at the
 // wiring layer (only the limit itself is operator-configurable) so no default
 // hides inside pkg/usecase/job.
@@ -656,6 +662,7 @@ func buildJobRuntime(deps jobRuntimeDeps) (*job.UseCase, *job.JobRunner, error) 
 		deps2.InteractionPoster = deps.SlackService
 		// A Job run condition reads whether the case channel was archived.
 		deps2.ChannelDescriber = deps.SlackService
+		deps2.ChannelStateTTL = jobConditionChannelStateTTL
 	}
 	// Deployment-wide concurrency gate on scheduled runs. `serve` builds it before
 	// the Kernel (it is also the Kernel's slot gate) and hands the same instance

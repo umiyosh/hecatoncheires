@@ -1697,7 +1697,7 @@ and an `opa test` can pin the moment it judges.
 | `job.id` | string | The Job's id. |
 | `job.last_run_at` | string | End of the Job's last run on this case, RFC3339 in UTC; empty when it never ran here. |
 | `job.seconds_since_last_run` | number | `-1` when the Job never ran on this case. |
-| `job.run_count` | number | How many runs of the Job have taken place on this case. A run this condition kept away is not counted, nor is an attempt that failed before anything ran (the case could not be loaded, for instance). An agent run counts whether it succeeded or failed. |
+| `job.run_count` | number | How many runs of the Job have succeeded on this case. A run this condition kept away is not counted, and neither is a failed run. |
 | `event.domain` | string | `case` or `scheduled`. |
 | `event.lifecycle` | string | `created` / `closed` for the `case` domain; empty otherwise. |
 | `case.id`, `case.title`, `case.status`, `case.board_status` | | As stored on the case. |
@@ -1709,7 +1709,7 @@ and an `opa test` can pin the moment it judges.
 | `case.business_days_since_created` | number | Business days (see [Business Calendar](#business-calendar-calendar)) since the case was created. The creation day itself is not counted. |
 | `case.business_days_since_date` | object | Date field id → business days since the date it holds, for every date field with a value. A date field recording when an incident was resolved is how a policy reads "N business days after resolution". |
 | `case.new_message_count` | number | Channel messages stored since the Job's last run on this case (every stored message when it never ran), counted up to `100`. The bot's own posts are not stored, so they never count. |
-| `channel` | object or null | The case's Slack channel as Slack reports it now: `id`, `name`, `archived`. `null` when the case has no channel or the deployment has no Slack client. |
+| `channel` | object or null | The case's Slack channel as Slack reported it at most 5 minutes ago: `id`, `name`, `archived`. `null` when the case has no channel, the deployment has no Slack client, or no policy file of the Job refers to `input.channel`. |
 | `today.is_business_day` | boolean | Whether the day `now` falls on is a business day in the workspace [calendar](#business-calendar-calendar): Monday to Friday in its time zone, minus its holidays. |
 
 #### Behaviour
@@ -1723,9 +1723,26 @@ and an `opa test` can pin the moment it judges.
 - **An evaluation that fails skips the case** and reports the error. So does a
   failure to read the channel from Slack: a condition that cannot be evaluated
   never lets the Job run.
-- Each evaluation of a case with a channel makes one Slack `conversations.info`
-  call and one read of the stored channel messages. With a short `every` and
-  many open cases, that is the price of the check.
+- **Only what the policy refers to is fetched.** At load time the policy files
+  are searched for references to `input`. `channel` costs a Slack
+  `conversations.info` request and `case.new_message_count` a read of the stored
+  channel messages; a policy that names neither costs neither. A policy that
+  uses `input` as a whole, or picks a member of it by a computed key, gets
+  everything. When `channel` is needed, one sweep asks Slack at most once per
+  channel, and the process keeps the answer in memory for the sweeps that
+  follow, for between 2.5 and 5 minutes — the span fixed per channel so the
+  channels of one sweep do not all fall due together. An archived channel is
+  therefore seen within 5 minutes. The answer is kept per process, so it helps
+  a `serve` instance that receives `POST /hooks/tick` every minute; the `tick`
+  command runs one sweep and exits, so each run asks Slack once per channel it
+  needs. A refused request is not kept: the next sweep asks again.
+- **A trigger is judged again if its pair ran in the meantime.** The condition
+  is checked before the run takes its lease, on the run record as it was then.
+  If another trigger of the same case and Job finished in between — a second
+  sweep on another instance, a lifecycle event delivered twice — a scheduled
+  trigger is dropped (it counts as `skipped_lease`), and a lifecycle trigger has
+  its condition evaluated again on the current record. This is what keeps a
+  "run once" condition from running twice.
 - **At load time** the policy is evaluated against two sample inputs (a case with
   a channel and one without). A policy that does not compile, or whose
   evaluation errors (a `run` that is assigned conflicting values, for instance),
@@ -1740,7 +1757,7 @@ answer for the same input.
 
 A Job that reminds a case until something is done runs on a schedule while the
 case stays open, and the condition decides when it is done. This one nudges a
-case in its `postmortem` column every business-day morning until the
+case in its `postmortem` column once every business-day morning until the
 `postmortem_url` field is filled, at most 20 times:
 
 ```toml
@@ -1758,15 +1775,18 @@ package job
 
 default run := false
 
-now_ns := time.parse_rfc3339_ns(input.now)
-
 # Cron alone does not hold a Job that never ran on the case: its first run is
-# due at once. Reading the hour from input.now keeps that run to the morning.
-morning_in_tokyo if {
-	[hour, _, _] := time.clock([now_ns, "Asia/Tokyo"])
-	hour >= 9
-	hour < 11
+# due at once. Reading the hour from input.now keeps every run to the 9 o'clock
+# hour in Tokyo.
+nine_in_tokyo if {
+	[hour, _, _] := time.clock([time.parse_rfc3339_ns(input.now), "Asia/Tokyo"])
+	hour == 9
 }
+
+# Once a day: never ran here, or ran at least 12 hours ago.
+rested if input.job.seconds_since_last_run == -1
+
+rested if input.job.seconds_since_last_run >= 12 * 60 * 60
 
 postmortem_missing if not input.case.fields.postmortem_url
 
@@ -1777,9 +1797,13 @@ run if {
 	postmortem_missing
 	input.job.run_count < 20
 	input.today.is_business_day
-	morning_in_tokyo
+	nine_in_tokyo
+	rested
 }
 ```
+
+The hour is a window, not a moment: a run delayed past 9:00, or retried after a
+failure, still lands that morning, and `rested` keeps it to one per day.
 
 `today.is_business_day` is judged in the calendar's time zone, so set the
 `[calendar]` time zone to the one the policy reads the hour in.

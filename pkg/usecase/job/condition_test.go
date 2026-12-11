@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,11 +69,11 @@ func (c *recordingCondition) seen() []map[string]any {
 // fakeChannels answers GetChannelInfo from a fixed table and counts calls.
 type fakeChannels struct {
 	infos map[string]*slacksvc.ChannelInfo
-	calls int
+	calls atomic.Int32
 }
 
 func (f *fakeChannels) GetChannelInfo(_ context.Context, channelID string) (*slacksvc.ChannelInfo, error) {
-	f.calls++
+	f.calls.Add(1)
 	info, ok := f.infos[channelID]
 	if !ok {
 		return nil, errors.New("channel_not_found")
@@ -184,6 +185,14 @@ func scheduledEvent(f *conditionFixture, lastRunAt time.Time) job.Event {
 		JobID:       "progress",
 		LastRunAt:   lastRunAt,
 	}
+}
+
+// seedRun records one successful run of the fixture's Job at at, so a
+// scheduled event carrying at as its LastRunAt matches the stored record.
+func seedRun(t *testing.T, f *conditionFixture, at time.Time) {
+	t.Helper()
+	key := model.JobRunKey{WorkspaceID: "ws", CaseID: f.c.ID, JobID: "progress"}
+	gt.NoError(t, f.repo.JobRun().RecordRun(context.Background(), key, model.JobRunStatusSuccess, at, "", "", "")).Required()
 }
 
 func TestJobCondition_InputDocument(t *testing.T) {
@@ -361,18 +370,21 @@ run if {
 
 	t.Run("recent case with new messages runs", func(t *testing.T) {
 		f := newRecentFixture(t, false)
+		seedRun(t, f, f.now.Add(-15*time.Minute))
 		gt.NoError(t, f.runner.Run(context.Background(), conditionJob(pc), scheduledEvent(f, f.now.Add(-15*time.Minute)))).Required()
 		gt.Number(t, f.exec.calls.Load()).Equal(int32(1))
 	})
 
 	t.Run("no message since the last run is excluded", func(t *testing.T) {
 		f := newRecentFixture(t, false)
+		seedRun(t, f, f.now.Add(-time.Minute))
 		gt.NoError(t, f.runner.Run(context.Background(), conditionJob(pc), scheduledEvent(f, f.now.Add(-time.Minute)))).Required()
 		gt.Number(t, f.exec.calls.Load()).Equal(int32(0))
 	})
 
 	t.Run("archived channel is excluded", func(t *testing.T) {
 		f := newRecentFixture(t, true)
+		seedRun(t, f, f.now.Add(-15*time.Minute))
 		gt.NoError(t, f.runner.Run(context.Background(), conditionJob(pc), scheduledEvent(f, f.now.Add(-15*time.Minute)))).Required()
 		gt.Number(t, f.exec.calls.Load()).Equal(int32(0))
 	})
@@ -411,7 +423,7 @@ func TestJobCondition_CaseEventReadsTheRunCount(t *testing.T) {
 	key := model.JobRunKey{WorkspaceID: "ws", CaseID: f.c.ID, JobID: "progress"}
 	for i := range 2 {
 		gt.NoError(t, f.repo.JobRun().RecordRun(ctx, key, model.JobRunStatusSuccess,
-			f.now.Add(time.Duration(i-3)*time.Hour), "run", "trace", "", true)).Required()
+			f.now.Add(time.Duration(i-3)*time.Hour), "run", "trace", "")).Required()
 	}
 
 	gt.NoError(t, f.runner.Run(ctx, conditionJob(cond), job.Event{
@@ -464,13 +476,18 @@ const postmortemNudgePolicy = `package job
 
 default run := false
 
-now_ns := time.parse_rfc3339_ns(input.now)
-
-morning_in_tokyo if {
-	[hour, _, _] := time.clock([now_ns, "Asia/Tokyo"])
-	hour >= 9
-	hour < 11
+# Cron alone does not hold a Job that never ran on the case: its first run is
+# due at once. Reading the hour from input.now keeps every run to the 9 o'clock
+# hour in Tokyo.
+nine_in_tokyo if {
+	[hour, _, _] := time.clock([time.parse_rfc3339_ns(input.now), "Asia/Tokyo"])
+	hour == 9
 }
+
+# Once a day: never ran here, or ran at least 12 hours ago.
+rested if input.job.seconds_since_last_run == -1
+
+rested if input.job.seconds_since_last_run >= 12 * 60 * 60
 
 postmortem_missing if not input.case.fields.postmortem_url
 
@@ -481,7 +498,8 @@ run if {
 	postmortem_missing
 	input.job.run_count < 20
 	input.today.is_business_day
-	morning_in_tokyo
+	nine_in_tokyo
+	rested
 }
 `
 
@@ -494,24 +512,32 @@ func TestJobCondition_PostmortemNudgeRegoPolicy(t *testing.T) {
 
 	tokyo, err := time.LoadLocation("Asia/Tokyo")
 	gt.NoError(t, err).Required()
+	monday := func(h, m int) time.Time { return time.Date(2027, 1, 4, h, m, 0, 0, tokyo) }
 
 	// 2027-01-04 is a Monday; 2027-01-11 is a Monday listed as a holiday.
+	// lastRun zero means the Job never ran on the case; runs is how many of its
+	// runs there succeeded.
 	cases := map[string]struct {
 		at         time.Time
 		board      string
 		postmortem string
-		runCount   int64
+		lastRun    time.Time
+		runs       int
 		want       bool
 	}{
-		"monday 09:30 in tokyo, never ran":         {time.Date(2027, 1, 4, 9, 30, 0, 0, tokyo), "postmortem", "", 0, true},
-		"monday 10:59 in tokyo after 19 runs":      {time.Date(2027, 1, 4, 10, 59, 0, 0, tokyo), "postmortem", "", 19, true},
-		"after 20 runs":                            {time.Date(2027, 1, 4, 9, 30, 0, 0, tokyo), "postmortem", "", 20, false},
-		"monday 08:59 in tokyo (still sunday utc)": {time.Date(2027, 1, 4, 8, 59, 0, 0, tokyo), "postmortem", "", 0, false},
-		"monday 12:00 in tokyo":                    {time.Date(2027, 1, 4, 12, 0, 0, 0, tokyo), "postmortem", "", 0, false},
-		"saturday morning in tokyo":                {time.Date(2027, 1, 2, 9, 30, 0, 0, tokyo), "postmortem", "", 0, false},
-		"holiday morning in tokyo":                 {time.Date(2027, 1, 11, 9, 30, 0, 0, tokyo), "postmortem", "", 0, false},
-		"postmortem already written":               {time.Date(2027, 1, 4, 9, 30, 0, 0, tokyo), "postmortem", "https://example.com/pm/1", 0, false},
-		"case not in its postmortem column":        {time.Date(2027, 1, 4, 9, 30, 0, 0, tokyo), "investigating", "", 0, false},
+		"09:00 in tokyo, never ran":           {at: monday(9, 0), board: "postmortem", want: true},
+		"09:59 in tokyo, never ran":           {at: monday(9, 59), board: "postmortem", want: true},
+		"08:59 in tokyo (still sunday utc)":   {at: monday(8, 59), board: "postmortem"},
+		"10:00 in tokyo":                      {at: monday(10, 0), board: "postmortem"},
+		"exactly 12 hours after the last run": {at: monday(9, 0), board: "postmortem", lastRun: monday(-3, 0), runs: 1, want: true},
+		"one second short of 12 hours":        {at: monday(9, 0), board: "postmortem", lastRun: monday(-3, 0).Add(time.Second), runs: 1},
+		"already ran this morning":            {at: monday(9, 30), board: "postmortem", lastRun: monday(9, 0), runs: 1},
+		"19 runs so far":                      {at: monday(9, 0), board: "postmortem", lastRun: monday(-15, 0), runs: 19, want: true},
+		"20 runs so far":                      {at: monday(9, 0), board: "postmortem", lastRun: monday(-15, 0), runs: 20},
+		"saturday morning in tokyo":           {at: time.Date(2027, 1, 2, 9, 30, 0, 0, tokyo), board: "postmortem"},
+		"holiday morning in tokyo":            {at: time.Date(2027, 1, 11, 9, 30, 0, 0, tokyo), board: "postmortem"},
+		"postmortem already written":          {at: monday(9, 30), board: "postmortem", postmortem: "https://example.com/pm/1"},
+		"case not in its postmortem column":   {at: monday(9, 30), board: "investigating"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -525,6 +551,13 @@ func TestJobCondition_PostmortemNudgeRegoPolicy(t *testing.T) {
 			}
 			_, err := f.repo.Case().Update(ctx, "ws", f.c)
 			gt.NoError(t, err).Required()
+
+			// The run record a sweep would read: tc.runs successes, the last
+			// one at tc.lastRun.
+			key := model.JobRunKey{WorkspaceID: "ws", CaseID: f.c.ID, JobID: j.ID}
+			for i := 0; i < tc.runs; i++ {
+				gt.NoError(t, f.repo.JobRun().RecordRun(ctx, key, model.JobRunStatusSuccess, tc.lastRun.UTC(), "", "", "")).Required()
+			}
 
 			// The workspace judges business days in Tokyo.
 			registry := model.NewWorkspaceRegistry()
@@ -545,11 +578,14 @@ func TestJobCondition_PostmortemNudgeRegoPolicy(t *testing.T) {
 				ChannelDescriber: f.channels,
 				Clock:            func() time.Time { return at },
 			})
-			// A scheduled event for a Job that never ran (zero LastRunAt): due at
-			// once regardless of cron, so only the condition holds it back.
-			ev := scheduledEvent(f, time.Time{})
+			// A Job that never ran (zero LastRunAt) is due at once regardless of
+			// cron, so only the condition holds it back.
+			ev := scheduledEvent(f, tc.lastRun.UTC())
+			if tc.lastRun.IsZero() {
+				ev.LastRunAt = time.Time{}
+			}
 			ev.Timestamp = at
-			ev.RunCount = tc.runCount
+			ev.RunCount = int64(tc.runs)
 
 			gt.NoError(t, runner.Run(ctx, j, ev)).Required()
 
@@ -560,4 +596,207 @@ func TestJobCondition_PostmortemNudgeRegoPolicy(t *testing.T) {
 			gt.Number(t, f.exec.calls.Load()).Equal(want)
 		})
 	}
+}
+
+// A policy that does not refer to the channel or the message count costs no
+// Slack request and no message query; one that refers to the channel costs one
+// request.
+func TestJobCondition_UnreadPartsAreNotBuilt(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name      string
+		reads     *model.JobConditionReads
+		wantCalls int32
+	}{
+		{"neither part", &model.JobConditionReads{}, 0},
+		{"the channel only", &model.JobConditionReads{Channel: true}, 1},
+		{"unknown reads build everything", nil, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cond := &recordingCondition{run: false}
+			j := conditionJob(cond)
+			j.ConditionReads = tc.reads
+			f := newConditionFixture(t, j, false)
+
+			gt.NoError(t, f.runner.Run(ctx, j, scheduledEvent(f, time.Time{}))).Required()
+
+			gt.Number(t, f.channels.calls.Load()).Equal(tc.wantCalls)
+			inputs := cond.seen()
+			gt.Array(t, inputs).Length(1).Required()
+			kase, ok := inputs[0]["case"].(map[string]any)
+			gt.Bool(t, ok).True().Required()
+			if tc.wantCalls == 0 {
+				gt.Value(t, inputs[0]["channel"]).Nil()
+			} else {
+				gt.Value(t, inputs[0]["channel"]).NotNil()
+			}
+			wantMessages := float64(0)
+			if tc.reads == nil || tc.reads.NewMessageCount {
+				wantMessages = 2
+			}
+			gt.Value(t, kase["new_message_count"]).Equal(wantMessages)
+		})
+	}
+}
+
+// The (Job, Case) pairs of one sweep that look at the same channel share one
+// Slack request; the next sweep asks again.
+func TestJobCondition_SweepAsksSlackOncePerChannel(t *testing.T) {
+	ctx := context.Background()
+	condA := &recordingCondition{run: false}
+	condB := &recordingCondition{run: false}
+	jA := conditionJob(condA)
+	jB := conditionJob(condB)
+	jB.ID = "progress-b"
+	f := newConditionFixture(t, jA, false)
+	registry := model.NewWorkspaceRegistry()
+	registry.Register(&model.WorkspaceEntry{Workspace: model.Workspace{ID: "ws"}, Jobs: []*model.Job{jA, jB}})
+	uc := job.NewUseCase(registry, f.runner)
+	scanner := job.NewScheduledScanner(job.ScannerDeps{Repo: f.repo, Registry: registry, Publisher: uc})
+
+	gt.NoError(t, scanner.Scan(ctx)).Required()
+	gt.Array(t, condA.seen()).Length(1)
+	gt.Array(t, condB.seen()).Length(1)
+	gt.Number(t, f.channels.calls.Load()).Equal(int32(1))
+
+	gt.NoError(t, scanner.Scan(ctx)).Required()
+	gt.Number(t, f.channels.calls.Load()).Equal(int32(2))
+}
+
+// reentrantCondition runs "only on a case the Job never ran on", and the first
+// time it is asked it lets a second trigger of the same pair run to completion
+// first — the window between a trigger's condition check and its lease.
+type reentrantCondition struct {
+	raced atomic.Bool
+	race  func()
+	asked atomic.Int32
+}
+
+func (c *reentrantCondition) Query(_ context.Context, _ string, input, out any) error {
+	c.asked.Add(1)
+	if c.raced.CompareAndSwap(false, true) {
+		c.race()
+	}
+	in, ok := input.(*model.JobConditionInput)
+	if !ok {
+		return errors.New("unexpected input type")
+	}
+	res, ok := out.(*model.JobConditionResult)
+	if !ok {
+		return errors.New("unexpected result type")
+	}
+	res.Run = in.Job.SecondsSinceLastRun == -1
+	return nil
+}
+
+// Two triggers of one pair judged before either ran must not both run it: the
+// second is judged again under its lease, on the run record the first left.
+func TestJobCondition_IsJudgedAgainUnderTheLease(t *testing.T) {
+	for _, domain := range []model.JobEventDomain{model.JobEventDomainCase, model.JobEventDomainScheduled} {
+		t.Run(string(domain), func(t *testing.T) {
+			ctx := context.Background()
+			cond := &reentrantCondition{}
+			j := conditionJob(cond)
+			f := newConditionFixture(t, j, false)
+			ev := scheduledEvent(f, time.Time{})
+			if domain == model.JobEventDomainCase {
+				ev.Domain = model.JobEventDomainCase
+				ev.CaseLifecycle = model.CaseLifecycleCreated
+			}
+			cond.race = func() {
+				gt.NoError(t, f.runner.Run(ctx, j, ev)).Required()
+			}
+
+			gt.NoError(t, f.runner.Run(ctx, j, ev)).Required()
+
+			gt.Number(t, f.exec.calls.Load()).Equal(int32(1))
+			run, err := f.repo.JobRun().Get(ctx, model.JobRunKey{WorkspaceID: "ws", CaseID: f.c.ID, JobID: j.ID})
+			gt.NoError(t, err).Required()
+			gt.Number(t, run.RunCount).Equal(int64(1))
+			// The case trigger is judged a third time, under its lease; the
+			// scheduled one is dropped before that, as its record went stale.
+			want := int32(3)
+			if domain == model.JobEventDomainScheduled {
+				want = 2
+			}
+			gt.Number(t, cond.asked.Load()).Equal(want)
+		})
+	}
+}
+
+// With a TTL, a channel state read for one sweep is kept by the runner and
+// reused by the sweeps that follow until it expires. Nothing is written to the
+// repository for it.
+func TestJobCondition_ChannelStateIsReusedAcrossSweeps(t *testing.T) {
+	ctx := context.Background()
+	cond := &recordingCondition{run: false}
+	j := conditionJob(cond)
+	f := newConditionFixture(t, j, true)
+	registry := model.NewWorkspaceRegistry()
+	registry.Register(&model.WorkspaceEntry{Workspace: model.Workspace{ID: "ws"}, Jobs: []*model.Job{j}})
+	runner := job.NewJobRunner(job.RunnerDeps{
+		Repo:             f.repo,
+		Registry:         registry,
+		LLMClient:        inertLLM(),
+		Executors:        map[model.JobStrategy]jobagent.JobExecutor{model.JobStrategySimple: f.exec},
+		ChannelDescriber: f.channels,
+		ChannelStateTTL:  5 * time.Minute,
+		Clock:            f.clock,
+	})
+	start := f.now
+
+	gt.NoError(t, runner.Run(ctx, j, scheduledEvent(f, time.Time{}))).Required()
+	gt.Number(t, f.channels.calls.Load()).Equal(int32(1))
+	first, ok := cond.seen()[0]["channel"].(map[string]any)
+	gt.Bool(t, ok).True().Required()
+	gt.Value(t, first["archived"]).Equal(true)
+	gt.Value(t, first["name"]).Equal("inc-123-db-outage")
+
+	// A minute later the kept state stands in for Slack.
+	f.setNow(start.Add(time.Minute))
+	gt.NoError(t, runner.Run(ctx, j, scheduledEvent(f, time.Time{}))).Required()
+	gt.Number(t, f.channels.calls.Load()).Equal(int32(1))
+	inputs := cond.seen()
+	gt.Array(t, inputs).Length(2).Required()
+	channel, ok := inputs[1]["channel"].(map[string]any)
+	gt.Bool(t, ok).True().Required()
+	gt.Value(t, channel["archived"]).Equal(true)
+
+	// Past the TTL it asks again.
+	f.setNow(start.Add(5 * time.Minute))
+	gt.NoError(t, runner.Run(ctx, j, scheduledEvent(f, time.Time{}))).Required()
+	gt.Number(t, f.channels.calls.Load()).Equal(int32(2))
+}
+
+// A lookup Slack refused is not kept: the pair fails closed for that sweep,
+// and the next sweep asks Slack again instead of reusing the failure.
+func TestJobCondition_ARefusedChannelLookupIsNotKept(t *testing.T) {
+	ctx := context.Background()
+	cond := &recordingCondition{run: false}
+	j := conditionJob(cond)
+	f := newConditionFixture(t, j, false)
+	registry := model.NewWorkspaceRegistry()
+	registry.Register(&model.WorkspaceEntry{Workspace: model.Workspace{ID: "ws"}, Jobs: []*model.Job{j}})
+	runner := job.NewJobRunner(job.RunnerDeps{
+		Repo:             f.repo,
+		Registry:         registry,
+		LLMClient:        inertLLM(),
+		Executors:        map[model.JobStrategy]jobagent.JobExecutor{model.JobStrategySimple: f.exec},
+		ChannelDescriber: f.channels,
+		ChannelStateTTL:  5 * time.Minute,
+		Clock:            f.clock,
+	})
+	info := f.channels.infos["C-INC"]
+	delete(f.channels.infos, "C-INC")
+
+	gt.Value(t, runner.Run(ctx, j, scheduledEvent(f, time.Time{}))).NotNil()
+	gt.Number(t, f.channels.calls.Load()).Equal(int32(1))
+	gt.Array(t, cond.seen()).Length(0)
+
+	f.channels.infos["C-INC"] = info
+	f.setNow(f.now.Add(time.Minute))
+	gt.NoError(t, runner.Run(ctx, j, scheduledEvent(f, time.Time{}))).Required()
+	gt.Number(t, f.channels.calls.Load()).Equal(int32(2))
+	gt.Array(t, cond.seen()).Length(1)
+	gt.Number(t, f.exec.calls.Load()).Equal(int32(0))
 }

@@ -143,7 +143,7 @@ func (s *JobSection) Validate(baseDir string) (*model.Job, error) {
 		return nil, goerr.Wrap(err, "invalid job budget", goerr.V("job_id", s.ID))
 	}
 
-	condition, err := s.Condition.compile(baseDir, s.ID)
+	condition, reads, err := s.Condition.compile(baseDir, s.ID)
 	if err != nil {
 		return nil, goerr.Wrap(err, "invalid job condition", goerr.V("job_id", s.ID))
 	}
@@ -162,6 +162,8 @@ func (s *JobSection) Validate(baseDir string) (*model.Job, error) {
 		Budget:      budget,
 		Events:      *events,
 		Condition:   condition,
+
+		ConditionReads: reads,
 	}
 	// In structural-validation mode (baseDir == "") the prompt lives in a
 	// prompt_file we deliberately did not read, so job.Prompt is empty and

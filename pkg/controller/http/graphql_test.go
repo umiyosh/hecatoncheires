@@ -4583,7 +4583,7 @@ func TestGraphQLHandler_CaseJobRunLogsQuery(t *testing.T) {
 			ctx,
 			model.JobRunKey{WorkspaceID: testWorkspaceID, CaseID: c.ID, JobID: "incident-rca"},
 			model.JobRunStatusSuccess,
-			started, runID, "trace-"+runID, "", true,
+			started, runID, "trace-"+runID, "",
 		)).Required()
 	}
 

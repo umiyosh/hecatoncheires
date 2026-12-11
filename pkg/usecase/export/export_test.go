@@ -256,7 +256,7 @@ func seedJobRun(t *testing.T, repo interfaces.Repository, wsID string, caseID in
 	log.Model = "gemini-3.7-flash"
 	gt.NoError(t, repo.JobRunLog().Finish(ctx, log)).Required()
 	gt.NoError(t, repo.JobRun().RecordRun(ctx, key,
-		model.JobRunStatusSuccess, log.EndedAt, runID, traceID, "", true)).Required()
+		model.JobRunStatusSuccess, log.EndedAt, runID, traceID, "")).Required()
 }
 
 // seededWorkspace builds a WorkspaceEntry and seeds a memory repository with a

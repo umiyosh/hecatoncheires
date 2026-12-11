@@ -68,12 +68,31 @@ policy = ["job_condition/recent_with_messages.rego"]
 	archived := active
 	archived.Channel = &model.JobConditionChannel{ID: "C1", Archived: true}
 	gt.Bool(t, evalRun(t, j, archived)).False()
+
+	// The policy reads the channel and the message count, so both are built.
+	gt.Value(t, j.ConditionReads).NotNil().Required()
+	gt.Bool(t, j.ConditionReads.Channel).True()
+	gt.Bool(t, j.ConditionReads.NewMessageCount).True()
+}
+
+// A policy that never refers to the channel or the message count spares the
+// runner the Slack request and the message query.
+func TestJobCondition_ReadsOnlyWhatThePolicyRefersTo(t *testing.T) {
+	j, err := parseJobWithCondition(t, `
+[job.condition]
+policy = ["job_condition/fields_only.rego"]
+`, "testdata")
+	gt.NoError(t, err).Required()
+	gt.Value(t, j.ConditionReads).NotNil().Required()
+	gt.Bool(t, j.ConditionReads.Channel).False()
+	gt.Bool(t, j.ConditionReads.NewMessageCount).False()
 }
 
 func TestJobCondition_SectionAbsentLeavesTheJobUnconditional(t *testing.T) {
 	j, err := parseJobWithCondition(t, "", "testdata")
 	gt.NoError(t, err).Required()
 	gt.Value(t, j.Condition).Nil()
+	gt.Value(t, j.ConditionReads).Nil()
 }
 
 func TestJobCondition_LoadFailures(t *testing.T) {
@@ -112,4 +131,5 @@ policy = ["job_condition/nope.rego"]
 `, "")
 	gt.NoError(t, err).Required()
 	gt.Value(t, j.Condition).Nil()
+	gt.Value(t, j.ConditionReads).Nil()
 }

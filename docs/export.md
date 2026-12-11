@@ -84,7 +84,7 @@ dataset names must be unique.
 | `cases` | non-draft Cases (archived included) | drafts excluded; `field_<id>` per workspace field; private cases excluded unless `include_private`; `archived_at` is null for an active Case; `due_date` is the built-in due date ([`[case] due_date`](configuration.md#built-in-case-due-date-case-due_date)), null when unset |
 | `actions` | Actions (archived included) | only actions whose parent Case is exported |
 | `memos` | Memos (archived included) | `field_<id>` per workspace memo field; only memos of exported cases |
-| `job_runs` | Latest run state per (case, job) | only runs of exported cases; `run_count` is how many runs of the Job have taken place on the case |
+| `job_runs` | Latest run state per (case, job) | only runs of exported cases; `run_count` is how many runs of the Job have succeeded on the case |
 | `job_run_logs` | One row per agent run against a case | only runs of exported cases; includes mention-triggered runs; carries the run's system prompt, its token / step totals, and what it cost |
 | `job_run_events` | One row per LLM call, tool execution or run error | the full timeline of every exported run, payload bodies included |
 | `knowledge` | Knowledge | workspace-level; embedding vector excluded |
