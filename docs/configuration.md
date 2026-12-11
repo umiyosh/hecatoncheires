@@ -1453,8 +1453,9 @@ prompt = "Post a status digest to the case Slack channel."
 | `condition`   | table    | no       | `policy = ["path.rego", ...]`. A Rego policy deciding, per case, whether the Job runs at all. Omitted means the Job always runs. See *Run conditions* below. |
 | `events.case` | table    | (\*)     | `on = ["created" \| "closed", ...]`. Always an array. |
 | `events.scheduled` | table | (\*)   | Exactly one of `every = "1h"` or `cron = "0 9 * * *"`. |
+| `actions`     | array of tables | (\*\*) | `[[job.actions]]` with `type = "slack_post"` and `text`. Makes the Job a *rule Job* that posts the text without calling an LLM. See *Fixed actions* below. |
 
-(\*\*) Exactly one of `prompt` or `prompt_file` must be set; supplying both, or neither, fails at config load time.
+(\*\*) Exactly one of `prompt`, `prompt_file` or `actions` must be set; supplying more than one, or none, fails at config load time.
 
 ### Prompt source (`prompt` vs `prompt_file`)
 
@@ -1807,6 +1808,110 @@ failure, still lands that morning, and `rested` keeps it to one per day.
 
 `today.is_business_day` is judged in the calendar's time zone, so set the
 `[calendar]` time zone to the one the policy reads the hour in.
+
+### Fixed actions (`[[job.actions]]`)
+
+Some automation needs no judgement at all: post the same pointer to a guideline
+when a case is filed, ask another team for something ten minutes later, remind
+the channel every weekday morning that the postmortem is still unwritten. A Job that declares
+`[[job.actions]]` instead of a prompt is a **rule Job**: when its events and its
+[run condition](#run-conditions-jobcondition) select a case, it performs the
+actions itself and never calls an LLM.
+
+```toml
+[[job]]
+id = "guideline_on_create"
+events.scheduled = { every = "1m" }
+
+[job.condition]
+policy = ["policies/guideline_on_create.rego"]
+
+[[job.actions]]
+type = "slack_post"
+text = """
+This case follows the incident guideline: https://example.com/incident-guideline
+"""
+```
+
+```rego
+package job
+
+default run := false
+
+# Post once, within the first 30 minutes of the case.
+run if {
+	input.job.seconds_since_last_run == -1
+	input.case.seconds_since_created < 30 * 60
+}
+```
+
+| Key | Required | Meaning |
+|-----|----------|---------|
+| `type` | yes | `"slack_post"` — the only action type. |
+| `text` | yes | Posted **as written**. It is not a template: `{{...}}` reaches Slack unchanged, and Slack's own markup (`<@U...>` mentions, `<!subteam^S...>`, links) works as in any bot message. |
+
+A Job declares at most one action. A failed run is retried as a whole, so a
+second action would make every retry repeat the first one's post.
+
+#### What a rule Job does not take
+
+`actions` is mutually exclusive with `prompt` / `prompt_file` and with every
+setting that only means something to an agent run: `strategy`, `llm_model`,
+`budget_usd`, `interactive`, `reflection`. Setting any of them alongside
+`actions` fails at config load time. `quiet` is accepted and changes nothing,
+because a rule Job posts no session log in the first place.
+
+#### Behaviour
+
+- **Where it posts.** A thread-mode case gets the text as a reply in its case
+  thread; a channel-mode case gets it as a new message in its channel. A case
+  with no Slack channel fails the run.
+- **What it records.** Each run writes the same run record an agent run does, so
+  it appears on the case's agent page with its outcome (the strategy column reads
+  *Simple*; there is no event timeline beyond a `RUN_ERROR` on failure).
+- **It is not held back by `HECATONCHEIRES_JOB_MAX_CONCURRENCY`.** That limit
+  exists to keep agent runs under the LLM provider's rate limits; a rule run is
+  one Slack call.
+- **A failed post does not count as a run.** The failure is recorded (`FAILED`,
+  with Slack's error), but `job.last_run_at` keeps its previous value — empty
+  when the Job never ran on the case — and `job.run_count` is not increased. A scheduled rule Job is therefore due again
+  on the next tick, and a condition that reads
+  `input.job.seconds_since_last_run == -1` still sees "never ran", so the post
+  is retried until it succeeds or the condition stops selecting the case.
+- **A lifecycle-triggered rule Job has no next tick.** A Job on
+  `events.case = { on = ["closed"] }` fires once per transition; if that post
+  fails, the failure stays recorded and nothing retries it. Run the Job by hand
+  from the case page to post it. (The scheduled sweep only visits open cases, so
+  "after the case closes" cannot be expressed as a scheduled Job instead.) A
+  reminder that should keep coming until someone acts is better written as a
+  scheduled Job on a case that is still open, as in
+  [Repeating on weekday mornings](#repeating-on-weekday-mornings): its failed
+  posts are retried on the next tick, and `job.run_count` caps how often it
+  posts.
+
+#### Bounding a time-based rule Job
+
+A scheduled rule Job that posts "N minutes after the case was filed" should also
+say *until when*. Without an upper bound, the first deployment of the Job finds
+every case that is already open, sees that it never ran on any of them, and
+posts to all of them on the first tick:
+
+```rego
+package job
+
+default run := false
+
+# Ten minutes after filing, once, and only for cases filed within the last 30
+# minutes — cases that were already open when the Job was deployed are skipped.
+run if {
+	input.job.seconds_since_last_run == -1
+	input.case.seconds_since_created >= 10 * 60
+	input.case.seconds_since_created < 30 * 60
+}
+```
+
+The window also bounds the retries of a post that keeps failing: past the upper
+bound the condition stops selecting the case.
 
 ### Inspecting a Case's Jobs (Web UI)
 

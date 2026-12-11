@@ -185,6 +185,8 @@ const (
 	// ExecutorKindPlanexec is the plan-and-execute runtime (Job
 	// strategy=planexec, and the threadcase mention host).
 	ExecutorKindPlanexec = "plan_execute"
+	// ExecutorKindRule is a rule Job run: fixed actions, no LLM.
+	ExecutorKindRule = "rule"
 )
 
 // EventTypeMention is the JobRunLog.EventType provenance value for a

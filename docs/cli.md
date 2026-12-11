@@ -497,6 +497,13 @@ They are **not detected** — which is different from not implemented:
   leaves a value on any entity, so changing either cannot make stored data
   inconsistent. A policy that no longer compiles is reported by `validate`
   itself and refused at startup.
+- **A Job's `[[job.actions]]`.** The action's type and text are read from the
+  configuration at the moment a rule Job runs and are not copied onto any
+  entity; a rule run stores only its run record (outcome, timestamps, Slack's
+  error), whose `executor_kind` is the fixed value `rule`. Editing or removing
+  the action therefore leaves nothing stored that refers to it. A malformed
+  action (unknown `type`, empty `text`, combined with a prompt or an agent
+  setting) is reported by `validate` itself and refused at startup.
 - **`[authz]` workspace policies.** A policy decides who may access a workspace
   at request time; no stored entity records that decision or any value derived
   from the policy. Changing the policy therefore cannot leave persisted data

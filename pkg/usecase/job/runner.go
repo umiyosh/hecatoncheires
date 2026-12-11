@@ -268,6 +268,12 @@ type RunnerDeps struct {
 	// remaining strategies move over.
 	Durable *DurableRuntime
 
+	// RulePoster posts a rule Job's fixed text to the Case. Unlike
+	// SlackNotifier it is not an operational log, so a Job's quiet flag does
+	// not silence it. Nil makes every rule run fail with "no slack poster",
+	// recorded without advancing LastRunAt.
+	RulePoster SlackNotifier
+
 	// ChannelDescriber reads the Case channel's archive state for a Job run
 	// condition. Nil leaves `input.channel` null, which a policy reads as "no
 	// channel information".
@@ -476,6 +482,17 @@ func (r *JobRunner) Run(ctx context.Context, j *model.Job, ev Event) error {
 			return nil
 		}
 		r.finalizeOrphanedSuspension(ctx, existing)
+	}
+
+	// A rule Job runs its fixed actions and never reaches the agent runtime, so
+	// the checks below — a live durable run, the deployment-wide slot limit
+	// that keeps agent runs under the LLM rate limits — do not apply to it.
+	if j.IsRule() {
+		var prevLastRunAt time.Time
+		if existing != nil {
+			prevLastRunAt = existing.LastRunAt
+		}
+		return r.runRule(ctx, j, ev, key, prevLastRunAt, sum)
 	}
 
 	// Do not start a fresh run while a durable run of this Job is still live. The

@@ -801,3 +801,142 @@ events.case = { on = ["created"] }
 		gt.Error(t, err)
 	})
 }
+
+func TestJobSection_Actions(t *testing.T) {
+	parse := func(t *testing.T, src string) (*model.Job, error) {
+		t.Helper()
+		var app config.AppConfig
+		gt.NoError(t, toml.Unmarshal([]byte(src), &app)).Required()
+		gt.Array(t, app.Jobs).Length(1).Required()
+		return app.Jobs[0].Validate(t.TempDir())
+	}
+
+	t.Run("a slack_post action is parsed verbatim", func(t *testing.T) {
+		j, err := parse(t, `
+[[job]]
+id = "guideline"
+quiet = true
+events.scheduled = { every = "1m" }
+
+[[job.actions]]
+type = "slack_post"
+text = "Read the guideline: {{.Case.Title}}"
+`)
+		gt.NoError(t, err).Required()
+		gt.Bool(t, j.IsRule()).True()
+		gt.String(t, j.Prompt).Equal("")
+		gt.Value(t, j.Strategy).Equal(model.JobStrategySimple)
+		gt.Array(t, j.Actions).Length(1).Required()
+		gt.Value(t, j.Actions[0].Type).Equal(model.JobActionSlackPost)
+		gt.String(t, j.Actions[0].Text).Equal("Read the guideline: {{.Case.Title}}")
+	})
+
+	t.Run("structural validation accepts it too", func(t *testing.T) {
+		const src = `
+[[job]]
+id = "guideline"
+events.case = { on = ["closed"] }
+
+[[job.actions]]
+type = "slack_post"
+text = "Please write the retrospective."
+`
+		var app config.AppConfig
+		gt.NoError(t, toml.Unmarshal([]byte(src), &app)).Required()
+		gt.NoError(t, app.Validate())
+	})
+
+	rejected := map[string]string{
+		"prompt and actions": `
+[[job]]
+id = "bad"
+prompt = "x"
+events.scheduled = { every = "1m" }
+[[job.actions]]
+type = "slack_post"
+text = "x"
+`,
+		"prompt_file and actions": `
+[[job]]
+id = "bad"
+prompt_file = "prompt.md"
+events.scheduled = { every = "1m" }
+[[job.actions]]
+type = "slack_post"
+text = "x"
+`,
+		"explicit strategy and actions": `
+[[job]]
+id = "bad"
+strategy = "simple"
+events.scheduled = { every = "1m" }
+[[job.actions]]
+type = "slack_post"
+text = "x"
+`,
+		"budget and actions": `
+[[job]]
+id = "bad"
+budget_usd = 1.0
+events.scheduled = { every = "1m" }
+[[job.actions]]
+type = "slack_post"
+text = "x"
+`,
+		"llm_model and actions": `
+[[job]]
+id = "bad"
+llm_model = "fast"
+events.scheduled = { every = "1m" }
+[[job.actions]]
+type = "slack_post"
+text = "x"
+`,
+		"reflection and actions": `
+[[job]]
+id = "bad"
+reflection = true
+events.scheduled = { every = "1m" }
+[[job.actions]]
+type = "slack_post"
+text = "x"
+`,
+		"unknown action type": `
+[[job]]
+id = "bad"
+events.scheduled = { every = "1m" }
+[[job.actions]]
+type = "slack_invite"
+text = "x"
+`,
+		"empty text": `
+[[job]]
+id = "bad"
+events.scheduled = { every = "1m" }
+[[job.actions]]
+type = "slack_post"
+`,
+		"two actions": `
+[[job]]
+id = "bad"
+events.scheduled = { every = "1m" }
+[[job.actions]]
+type = "slack_post"
+text = "x"
+[[job.actions]]
+type = "slack_post"
+text = "y"
+`,
+		"neither prompt nor actions": `
+[[job]]
+id = "bad"
+events.scheduled = { every = "1m" }
+`,
+	}
+	for name, src := range rejected {
+		t.Run(name, func(t *testing.T) {
+			_, err := parse(t, src)
+			gt.Error(t, err)
+		})
+	}
+}

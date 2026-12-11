@@ -404,7 +404,9 @@ no need to match message strings:
 Fields: `workspace_id`, `case_id`, `job_id`, `run_id` (empty when the
 attempt never reached the executor — that absence is what keeps it out
 of `started` below), `domain` (`scheduled` / `case` / `manual`),
-`strategy`, `resumed`, `outcome`, `elapsed_ms`, and the stage split
+`strategy` (`rule` for a [rule Job](configuration.md#fixed-actions-jobactions),
+whose `execute_ms` is its Slack post and whose call aggregates are zero),
+`resumed`, `outcome`, `elapsed_ms`, and the stage split
 `admit_ms` (lease + suspension check + slot admission) / `prepare_ms`
 (entity loads, prompt build, run log, tools) / `execute_ms` (the agent
 loop) / `finish_ms` (terminal record + notifications + reflection) /
@@ -524,10 +526,11 @@ lexicographically the same way they sort numerically.
 - Lifecycle: `Stage` (`RUNNING` / `SUCCESS` / `FAILED`), `StartedAt`,
   `EndedAt`, `Error`.
 - Runtime: `ExecutorKind` (`"single_loop"` for `simple`, `"plan_execute"`
-  for `planexec`), `ExecutorVersion`.
+  for `planexec`, `"rule"` for a rule Job), `ExecutorVersion`.
 - Provenance: `EventType` (e.g. `case`, `scheduled`), `EventTriggerAt`.
 - `SystemPrompt`: the full system prompt, truncated from the tail at
   ~800 KiB. Held once per Run rather than duplicated on every LLM call.
+  Empty for a rule Job, which has no prompt.
 
 #### `JobRunEvent` kinds
 

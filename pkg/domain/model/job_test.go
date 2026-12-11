@@ -274,3 +274,55 @@ func TestJob_Reflection_Field(t *testing.T) {
 	gt.NoError(t, j2.Validate())
 	gt.Bool(t, j2.Reflection).False()
 }
+
+func TestJob_Validate_Rule(t *testing.T) {
+	ok := &model.Job{
+		ID: "guideline",
+		Events: model.JobEvents{
+			Scheduled: &model.ScheduledEventConfig{Every: time.Minute},
+		},
+		Actions: []model.JobAction{{Type: model.JobActionSlackPost, Text: "Please read the guideline."}},
+	}
+	gt.NoError(t, ok.Validate())
+	gt.Bool(t, ok.IsRule()).True()
+
+	t.Run("a job without actions is not a rule", func(t *testing.T) {
+		j := &model.Job{ID: "agent", Prompt: "x"}
+		gt.Bool(t, j.IsRule()).False()
+		var nilJob *model.Job
+		gt.Bool(t, nilJob.IsRule()).False()
+	})
+	t.Run("explicit simple strategy is accepted", func(t *testing.T) {
+		j := *ok
+		j.Strategy = model.JobStrategySimple
+		gt.NoError(t, j.Validate())
+	})
+
+	rejected := map[string]func(j *model.Job){
+		"unknown action type":    func(j *model.Job) { j.Actions = []model.JobAction{{Type: "invite", Text: "x"}} },
+		"empty action text":      func(j *model.Job) { j.Actions = []model.JobAction{{Type: model.JobActionSlackPost}} },
+		"more than one action":   func(j *model.Job) { j.Actions = append(append([]model.JobAction{}, ok.Actions...), ok.Actions...) },
+		"prompt with actions":    func(j *model.Job) { j.Prompt = "x" },
+		"planexec with actions":  func(j *model.Job) { j.Strategy = model.JobStrategyPlanexec },
+		"interactive with rule":  func(j *model.Job) { j.Interactive = true },
+		"reflection with rule":   func(j *model.Job) { j.Reflection = true },
+		"llm model with rule":    func(j *model.Job) { j.LLMModel = "fast" },
+		"budget with rule":       func(j *model.Job) { j.Budget = 1 },
+		"rule without any event": func(j *model.Job) { j.Events = model.JobEvents{} },
+	}
+	for name, mutate := range rejected {
+		t.Run(name, func(t *testing.T) {
+			j := *ok
+			mutate(&j)
+			gt.Error(t, j.Validate())
+		})
+	}
+}
+
+func TestJobAction_Validate(t *testing.T) {
+	gt.NoError(t, model.JobAction{Type: model.JobActionSlackPost, Text: "x"}.Validate())
+	gt.Error(t, model.JobAction{Type: model.JobActionSlackPost}.Validate())
+	gt.Error(t, model.JobAction{Type: "", Text: "x"}.Validate())
+	gt.Bool(t, model.JobActionSlackPost.IsValid()).True()
+	gt.Bool(t, model.JobActionType("slack_mention").IsValid()).False()
+}

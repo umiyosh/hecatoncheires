@@ -220,6 +220,43 @@ func NormaliseJobStrategy(s JobStrategy) JobStrategy {
 	return s
 }
 
+// JobActionType names what a fixed Job action does.
+type JobActionType string
+
+const (
+	// JobActionSlackPost posts the action's text, verbatim, to the Case:
+	// into the Case thread for a thread-mode Case, and as a new message in the
+	// Case channel otherwise.
+	JobActionSlackPost JobActionType = "slack_post"
+)
+
+// IsValid reports whether t is one of the recognised action types.
+func (t JobActionType) IsValid() bool {
+	return t == JobActionSlackPost
+}
+
+// JobAction is one fixed step of a rule Job: something the runtime does
+// itself, with no LLM involved.
+type JobAction struct {
+	Type JobActionType
+	// Text is posted as written. It is not a template: a rule Job exists so
+	// that what reaches the channel is exactly what the operator wrote.
+	Text string
+}
+
+// Validate enforces a known type and a non-empty text.
+func (a JobAction) Validate() error {
+	if !a.Type.IsValid() {
+		return goerr.New("job action type is invalid",
+			goerr.V("type", string(a.Type)))
+	}
+	if a.Text == "" {
+		return goerr.New("job action text is empty",
+			goerr.V("type", string(a.Type)))
+	}
+	return nil
+}
+
 // Job is a workspace-scoped, declaratively configured agent that runs in
 // response to events. Jobs are loaded from workspace TOML and held in
 // memory on the WorkspaceEntry — they are not persisted to a backend.
@@ -300,6 +337,17 @@ type Job struct {
 	// a call of their own that Condition's policy refers to; the runner
 	// builds only those. Nil means unknown, and every part is built.
 	ConditionReads *JobConditionReads
+
+	// Actions, when non-empty, makes this a rule Job: a run performs these
+	// fixed steps itself and never calls an LLM. A rule Job has no Prompt and
+	// none of the agent settings (strategy, model, budget, interactive,
+	// reflection); Validate rejects the combination.
+	Actions []JobAction
+}
+
+// IsRule reports whether the Job runs fixed actions instead of an agent.
+func (j *Job) IsRule() bool {
+	return j != nil && len(j.Actions) > 0
 }
 
 // ListensCase reports whether the Job subscribes to the given case lifecycle.
@@ -327,7 +375,11 @@ func (j *Job) Validate() error {
 	if j.ID == "" {
 		return goerr.New("job id is empty")
 	}
-	if j.Prompt == "" {
+	if j.IsRule() {
+		if err := j.validateRule(); err != nil {
+			return err
+		}
+	} else if j.Prompt == "" {
 		return goerr.New("job prompt is empty",
 			goerr.V("job_id", j.ID))
 	}
@@ -355,6 +407,45 @@ func (j *Job) Validate() error {
 	if err := j.Events.Validate(); err != nil {
 		return goerr.Wrap(err, "job events invalid",
 			goerr.V("job_id", j.ID))
+	}
+	return nil
+}
+
+// maxJobActions bounds a rule Job to one action. A failed run is retried as a
+// whole, so with two actions a failure on the second would post the first
+// again on every retry; with one, a retry repeats only what did not happen.
+const maxJobActions = 1
+
+// validateRule enforces the rule-Job shape: the fixed actions are well formed,
+// and nothing that only means something to an agent run is set.
+func (j *Job) validateRule() error {
+	if len(j.Actions) > maxJobActions {
+		return goerr.New("job may declare at most one action",
+			goerr.V("job_id", j.ID),
+			goerr.V("actions", len(j.Actions)))
+	}
+	for i, a := range j.Actions {
+		if err := a.Validate(); err != nil {
+			return goerr.Wrap(err, "job action is invalid",
+				goerr.V("job_id", j.ID), goerr.V("action_index", i))
+		}
+	}
+	conflicts := []struct {
+		set  bool
+		name string
+	}{
+		{j.Prompt != "", "prompt"},
+		{j.Strategy != "" && j.Strategy != JobStrategySimple, "strategy"},
+		{j.Interactive, "interactive"},
+		{j.Reflection, "reflection"},
+		{j.LLMModel != "", "llm_model"},
+		{j.Budget != 0, "budget_usd"},
+	}
+	for _, c := range conflicts {
+		if c.set {
+			return goerr.New("job with actions must not set an agent setting",
+				goerr.V("job_id", j.ID), goerr.V("setting", c.name))
+		}
 	}
 	return nil
 }

@@ -75,6 +75,32 @@ type JobSection struct {
 	// whether a case-event or scheduled trigger runs this Job. See
 	// JobConditionSection.
 	Condition *JobConditionSection `toml:"condition"`
+	// Actions, when present, makes this a rule Job: each run performs the
+	// listed fixed steps without calling an LLM. Mutually exclusive with the
+	// prompt and with every agent setting (strategy, llm_model, budget_usd,
+	// interactive, reflection).
+	Actions []JobActionSection `toml:"actions"`
+}
+
+// JobActionSection is the TOML shape of a [[job.actions]] entry.
+type JobActionSection struct {
+	// Type selects the action. "slack_post" is the only one.
+	Type string `toml:"type"`
+	// Text is posted verbatim. It is not rendered as a template.
+	Text string `toml:"text"`
+}
+
+// toModelActions converts the action sections, leaving per-action validation to
+// model.Job.Validate so the rule shape is enforced in one place.
+func toModelActions(sections []JobActionSection) []model.JobAction {
+	if len(sections) == 0 {
+		return nil
+	}
+	out := make([]model.JobAction, 0, len(sections))
+	for _, a := range sections {
+		out = append(out, model.JobAction{Type: model.JobActionType(a.Type), Text: a.Text})
+	}
+	return out
 }
 
 // JobEventsSection mirrors the `events.<domain> = { ... }` map. At least
@@ -115,9 +141,23 @@ func (s *JobSection) Validate(baseDir string) (*model.Job, error) {
 			goerr.V("job_id", s.ID))
 	}
 
-	prompt, deferred, err := s.resolvePrompt(baseDir)
-	if err != nil {
-		return nil, err
+	// A rule Job carries no prompt at all, so the prompt resolution below
+	// (which requires one) does not apply to it.
+	var (
+		prompt   string
+		deferred bool
+	)
+	if len(s.Actions) > 0 {
+		if s.Prompt != "" || s.PromptFile != "" {
+			return nil, goerr.New("job actions and prompt are mutually exclusive",
+				goerr.V("job_id", s.ID))
+		}
+	} else {
+		p, d, err := s.resolvePrompt(baseDir)
+		if err != nil {
+			return nil, err
+		}
+		prompt, deferred = p, d
 	}
 
 	events, err := s.Events.toModel()
@@ -126,6 +166,12 @@ func (s *JobSection) Validate(baseDir string) (*model.Job, error) {
 			goerr.V("job_id", s.ID))
 	}
 
+	if len(s.Actions) > 0 && s.Strategy != "" {
+		// Checked on the raw value: normalisation would turn an explicit
+		// "simple" into the same value as "not set" and hide the conflict.
+		return nil, goerr.New("job with actions must not set strategy",
+			goerr.V("job_id", s.ID), goerr.V("strategy", s.Strategy))
+	}
 	strategy := model.NormaliseJobStrategy(model.JobStrategy(s.Strategy))
 	if !strategy.IsValid() {
 		return nil, goerr.New("invalid job strategy",
@@ -162,6 +208,7 @@ func (s *JobSection) Validate(baseDir string) (*model.Job, error) {
 		Budget:      budget,
 		Events:      *events,
 		Condition:   condition,
+		Actions:     toModelActions(s.Actions),
 
 		ConditionReads: reads,
 	}
@@ -182,7 +229,11 @@ func (s *JobSection) Validate(baseDir string) (*model.Job, error) {
 	// broken template (unbalanced action, unknown function) fails at config-load
 	// / `validate` time instead of silently passing here and only erroring at the
 	// first Job run. Deferred (prompt_file, baseDir=="") sections skip this and
-	// are re-validated once the file is read with a real baseDir.
+	// are re-validated once the file is read with a real baseDir. A rule Job
+	// has no prompt to parse.
+	if job.IsRule() {
+		return job, nil
+	}
 	if _, err := jobruntime.ParseUserPromptTemplate(job.Prompt); err != nil {
 		return nil, goerr.Wrap(err, "invalid job prompt template",
 			goerr.V("job_id", s.ID))

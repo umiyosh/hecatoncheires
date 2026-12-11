@@ -648,8 +648,11 @@ func buildJobRuntime(deps jobRuntimeDeps) (*job.UseCase, *job.JobRunner, error) 
 		Executors:     executors,
 		ToolBuilder:   toolBuilder,
 		SlackNotifier: slackNotifier,
-		Reflector:     reflector,
-		Durable:       deps.Durable,
+		// A rule Job's post goes through the same plain-text adapter; nil
+		// without Slack, which fails a rule run instead of dropping its text.
+		RulePoster: slackNotifier,
+		Reflector:  reflector,
+		Durable:    deps.Durable,
 		// The same authorizer every other Slack entry point uses, so an answer
 		// to an interactive Job's question is held to the workspace's policy.
 		WorkspaceAccess: deps.UC.WorkspaceAccess,
