@@ -1696,7 +1696,7 @@ and an `opa test` can pin the moment it judges.
 | `now` | string | Evaluation time, RFC3339 in UTC. |
 | `job.id` | string | The Job's id. |
 | `job.last_run_at` | string | End of the Job's last run on this case, RFC3339 in UTC; empty when it never ran here. |
-| `job.seconds_since_last_run` | number | `-1` when the Job never ran on this case. |
+| `job.seconds_since_last_run` | number | `-1` when the Job never ran on this case. Otherwise `0` or more: a last run recorded ahead of this instance's clock reads as `0`. |
 | `job.run_count` | number | How many runs of the Job have succeeded on this case. A run this condition kept away is not counted, and neither is a failed run. |
 | `event.domain` | string | `case` or `scheduled`. |
 | `event.lifecycle` | string | `created` / `closed` for the `case` domain; empty otherwise. |
@@ -1705,7 +1705,7 @@ and an `opa test` can pin the moment it judges.
 | `case.reporter_id`, `case.assignee_ids` | string, list | Slack user ids. |
 | `case.fields` | object | Field id → stored value: a string for `text` / `select` / `user` / `url` / `date` (RFC3339), a number for `number`, a list of strings for `multi-select` / `multi-user`. |
 | `case.created_at` | string | RFC3339 in UTC. |
-| `case.seconds_since_created` | number | Time since the case was created. |
+| `case.seconds_since_created` | number | Time since the case was created. Never negative. |
 | `case.business_days_since_created` | number | Business days (see [Business Calendar](#business-calendar-calendar)) since the case was created. The creation day itself is not counted. |
 | `case.business_days_since_date` | object | Date field id → business days since the date it holds, for every date field with a value. A date field recording when an incident was resolved is how a policy reads "N business days after resolution". |
 | `case.new_message_count` | number | Channel messages stored since the Job's last run on this case (every stored message when it never ran), counted up to `100`. The bot's own posts are not stored, so they never count. |

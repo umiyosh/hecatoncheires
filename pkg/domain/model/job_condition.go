@@ -49,7 +49,8 @@ type JobConditionJob struct {
 	// LastRunAt is the end of the Job's last run on this Case, RFC3339 in UTC;
 	// empty when it never ran here.
 	LastRunAt string `json:"last_run_at"`
-	// SecondsSinceLastRun is -1 when the Job never ran on this Case.
+	// SecondsSinceLastRun is -1 when the Job never ran on this Case, and never
+	// negative otherwise: a last run stamped ahead of this clock reads as 0.
 	SecondsSinceLastRun int64 `json:"seconds_since_last_run"`
 	// RunCount is how many runs of this Job have succeeded on this Case. A
 	// run this condition kept away, and a failed run, are not counted.
@@ -87,7 +88,7 @@ type JobConditionCase struct {
 	Fields map[string]any `json:"fields"`
 
 	CreatedAt string `json:"created_at"`
-	// SecondsSinceCreated is how long ago the Case was created.
+	// SecondsSinceCreated is how long ago the Case was created, never negative.
 	SecondsSinceCreated int64 `json:"seconds_since_created"`
 	// BusinessDaysSinceCreated counts business days ([calendar]) since the
 	// Case was created.

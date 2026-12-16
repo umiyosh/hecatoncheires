@@ -273,6 +273,69 @@ func TestJobCondition_NeverRunCountsEveryMessage(t *testing.T) {
 	gt.Number(t, f.exec.calls.Load()).Equal(int32(1))
 }
 
+// A run record is stamped by whichever instance ran the Job, so its clock can
+// be ahead of the one judging the condition. The age must not go negative: a
+// second or so of skew truncates to -1, which is what "never ran" reads as.
+func TestJobCondition_ALastRunAheadOfTheClockIsZeroSecondsOld(t *testing.T) {
+	cases := map[string]struct {
+		ahead     time.Duration
+		lastRunAt string
+	}{
+		"1.5s ahead":       {1500 * time.Millisecond, "2027-01-04T09:00:01Z"},
+		"1.999s ahead":     {1999 * time.Millisecond, "2027-01-04T09:00:01Z"},
+		"5s ahead":         {5 * time.Second, "2027-01-04T09:00:05Z"},
+		"an hour ahead":    {time.Hour, "2027-01-04T10:00:00Z"},
+		"the same instant": {0, "2027-01-04T09:00:00Z"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			cond := &recordingCondition{run: false}
+			f := newConditionFixture(t, conditionJob(cond), false)
+
+			ev := scheduledEvent(f, f.now.Add(tc.ahead))
+			ev.RunCount = 2
+			gt.NoError(t, f.runner.Run(context.Background(), conditionJob(cond), ev)).Required()
+
+			inputs := cond.seen()
+			gt.Array(t, inputs).Length(1).Required()
+			jobDoc := inputs[0]["job"].(map[string]any)
+			gt.Value(t, jobDoc["last_run_at"]).Equal(tc.lastRunAt)
+			gt.Value(t, jobDoc["seconds_since_last_run"]).Equal(float64(0))
+			gt.Value(t, jobDoc["run_count"]).Equal(float64(2))
+			gt.Number(t, f.exec.calls.Load()).Equal(int32(0))
+		})
+	}
+}
+
+func TestJobCondition_ACaseCreatedAheadOfTheClockIsZeroSecondsOld(t *testing.T) {
+	// The fixture's Case was created at 2026-12-28T09:00:00Z.
+	created := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+	for name, behind := range map[string]time.Duration{
+		"1.5s behind":  1500 * time.Millisecond,
+		"5s behind":    5 * time.Second,
+		"a day behind": 24 * time.Hour,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cond := &recordingCondition{run: false}
+			f := newConditionFixture(t, conditionJob(cond), false)
+			f.setNow(created.Add(-behind))
+
+			gt.NoError(t, f.runner.Run(context.Background(), conditionJob(cond), scheduledEvent(f, time.Time{}))).Required()
+
+			inputs := cond.seen()
+			gt.Array(t, inputs).Length(1).Required()
+			c := inputs[0]["case"].(map[string]any)
+			gt.Value(t, c["created_at"]).Equal("2026-12-28T09:00:00Z")
+			gt.Value(t, c["seconds_since_created"]).Equal(float64(0))
+			gt.Value(t, c["business_days_since_created"]).Equal(float64(0))
+			// The Job never ran here, and only that reads as -1.
+			jobDoc := inputs[0]["job"].(map[string]any)
+			gt.Value(t, jobDoc["last_run_at"]).Equal("")
+			gt.Value(t, jobDoc["seconds_since_last_run"]).Equal(float64(-1))
+		})
+	}
+}
+
 func TestJobCondition_ExcludedPairWritesNothing(t *testing.T) {
 	cond := &recordingCondition{run: false}
 	f := newConditionFixture(t, conditionJob(cond), false)

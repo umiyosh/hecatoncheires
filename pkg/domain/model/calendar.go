@@ -44,21 +44,63 @@ func (c *BusinessCalendar) IsBusinessDay(d time.Time) bool {
 // BusinessDaysSince counts the business days that ended after from, up to and
 // including the day of now. A time on Monday read on the following Monday is 5
 // business days old; anything read on its own day is 0. A from after now
-// counts 0.
+// counts 0, and so does a zero from or now: an unset time has no age.
+//
+// The cost depends on the number of holidays, not on the span: a run condition
+// calls this for every (Job, Case) pair of every sweep, and a date field can
+// hold a day centuries away.
 func (c *BusinessCalendar) BusinessDaysSince(from, now time.Time) int {
+	if from.IsZero() || now.IsZero() {
+		return 0
+	}
 	loc := c.location()
-	start := dayStart(from.In(loc))
-	end := dayStart(now.In(loc))
-	n := 0
-	for d := start.AddDate(0, 0, 1); !d.After(end); d = d.AddDate(0, 0, 1) {
-		if c.IsBusinessDay(d) {
+	start, startWeekday := civilDay(from.In(loc))
+	end, _ := civilDay(now.In(loc))
+	span := end - start
+	if span <= 0 {
+		return 0
+	}
+
+	// Every full week holds five weekdays; the days left over follow the
+	// start day's weekday.
+	n := span / 7 * 5
+	for i := int64(1); i <= span%7; i++ {
+		if isWeekday(time.Weekday((int64(startWeekday) + i) % 7)) {
 			n++
 		}
 	}
-	return n
+	if c == nil {
+		return int(n)
+	}
+	for key := range c.Holidays {
+		h, err := time.Parse(CalendarDateLayout, key)
+		if err != nil {
+			// IsBusinessDay looks a day up by its formatted date, so a key
+			// that is not one never names a day.
+			continue
+		}
+		day, weekday := civilDay(h)
+		if day > start && day <= end && isWeekday(weekday) {
+			n--
+		}
+	}
+	return int(n)
 }
 
-func dayStart(t time.Time) time.Time {
+const secondsPerDay = 24 * 60 * 60
+
+// civilDay returns the calendar date t falls on as a day number, and its
+// weekday. Day numbers of two dates differ by the calendar days between them
+// whatever the time zone, which a difference of instants does not across a
+// daylight saving change.
+func civilDay(t time.Time) (int64, time.Weekday) {
 	y, m, d := t.Date()
-	return time.Date(y, m, d, 0, 0, 0, 0, t.Location())
+	u := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	// A UTC midnight is a whole number of days from the epoch on either side
+	// of it, so the division is exact.
+	return u.Unix() / secondsPerDay, u.Weekday()
+}
+
+func isWeekday(d time.Weekday) bool {
+	return d != time.Saturday && d != time.Sunday
 }

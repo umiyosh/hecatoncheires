@@ -128,7 +128,7 @@ func (r *JobRunner) buildConditionInput(ctx context.Context, j *model.Job, ev Ev
 	}
 	if !state.lastRunAt.IsZero() {
 		in.Job.LastRunAt = state.lastRunAt.UTC().Format(time.RFC3339)
-		in.Job.SecondsSinceLastRun = int64(now.Sub(state.lastRunAt) / time.Second)
+		in.Job.SecondsSinceLastRun = elapsedSeconds(state.lastRunAt, now)
 	}
 
 	reads := j.ConditionReads
@@ -325,6 +325,15 @@ func (r *JobRunner) countMessagesSince(ctx context.Context, workspaceID string, 
 	return n, nil
 }
 
+// elapsedSeconds is the whole seconds from since to now, and 0 when since is
+// after now. A record stamped by an instance whose clock runs ahead of this
+// one would otherwise read as a negative age, and a second or so of skew
+// truncates to -1: the value seconds_since_last_run reports for a Job that
+// never ran.
+func elapsedSeconds(since, now time.Time) int64 {
+	return max(int64(0), int64(now.Sub(since)/time.Second))
+}
+
 // conditionCase renders the Case for the condition input.
 func conditionCase(c *model.Case, cal *model.BusinessCalendar, now time.Time) model.JobConditionCase {
 	assignees := c.AssigneeIDs
@@ -342,7 +351,7 @@ func conditionCase(c *model.Case, cal *model.BusinessCalendar, now time.Time) mo
 		AssigneeIDs:              assignees,
 		Fields:                   make(map[string]any, len(c.FieldValues)),
 		CreatedAt:                c.CreatedAt.UTC().Format(time.RFC3339),
-		SecondsSinceCreated:      int64(now.Sub(c.CreatedAt) / time.Second),
+		SecondsSinceCreated:      elapsedSeconds(c.CreatedAt, now),
 		BusinessDaysSinceCreated: cal.BusinessDaysSince(c.CreatedAt, now),
 		BusinessDaysSinceDate:    map[string]int{},
 	}
