@@ -465,6 +465,73 @@ func TestUpdateCaseCanvas_RendersOneParagraph(t *testing.T) {
 	})
 }
 
+// Removing a mention joins the text around it, which can spell another one.
+func TestUpdateCaseCanvas_RemovesNestedMentions(t *testing.T) {
+	heading := "**" + canvasHeadingFor(i18n.LangEN) + "**"
+	cases := []struct {
+		name     string
+		markdown string
+		want     string
+	}{
+		{
+			name:     "a mention as the label of another",
+			markdown: "a <@U1|<@U2>> b",
+			want:     heading + "  \na  b",
+		},
+		{
+			name:     "a mention inside the id of another",
+			markdown: "a <<@U9>@U2> b",
+			want:     heading + "  \na  b",
+		},
+		{
+			name:     "a canvas mention inside another",
+			markdown: "a !![](@x)[](@U2) b",
+			want:     heading + "  \na  b",
+		},
+		{
+			name:     "a canvas mention inside another, both placeholders",
+			markdown: "a !![](@x)[](@y) b",
+			want:     heading + "  \na  b",
+		},
+		{
+			name:     "three levels",
+			markdown: "a <<<@U1>@U2>@U3> b",
+			want:     heading + "  \na  b",
+		},
+		{
+			name:     "a mention as the label of a broadcast",
+			markdown: "a <!here|<@U1>> b",
+			want:     heading + "  \na  b",
+		},
+		{
+			name:     "the innermost label is kept",
+			markdown: "a <@U1|<@U2|bob>> b",
+			want:     heading + "  \na bob b",
+		},
+		{
+			name:     "a label that completes a canvas mention",
+			markdown: "a ![](<@U1|@@U2>) b",
+			want:     heading + "  \na  b",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCanvasFixture(t, i18n.LangEN, nil)
+			gt.NoError(t, f.uc.UpdateCaseCanvas(context.Background(), canvasWS, f.caseID, tc.markdown)).Required()
+			gt.Array(t, f.created).Length(1).Required()
+			gt.String(t, f.created[0]).ContainsNone("<@", "<!", "![](@")
+			gt.String(t, f.created[0]).Equal(tc.want)
+		})
+	}
+
+	t.Run("markdown that is nothing but nested mentions is refused", func(t *testing.T) {
+		f := newCanvasFixture(t, i18n.LangEN, nil)
+		err := f.uc.UpdateCaseCanvas(context.Background(), canvasWS, f.caseID, "<<<@U1>@U2>@U3>\n!![](@x)[](@U2)")
+		gt.Error(t, err).Is(usecase.ErrInvalidArgument)
+		gt.Array(t, f.created).Length(0)
+	})
+}
+
 func registryFor(lang i18n.Lang) *model.WorkspaceRegistry {
 	registry := model.NewWorkspaceRegistry()
 	registry.Register(&model.WorkspaceEntry{

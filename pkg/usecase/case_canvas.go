@@ -206,12 +206,22 @@ var (
 // stripMentions removes every mention from markdown so a rewrite every few
 // minutes does not notify the people and groups it names. A labelled mention
 // keeps its label as plain text.
+//
+// Removing a mention joins the text around it, which can spell another one
+// ("<@U1|<@U2>>" leaves "<@U2>"), so the removal repeats until nothing
+// matches. Every pass that changes the text shortens it, so the loop ends.
 func stripMentions(markdown string) string {
-	out := slackMentionPattern.ReplaceAllStringFunc(markdown, func(m string) string {
-		label := slackMentionPattern.FindStringSubmatch(m)[1]
-		return strings.TrimPrefix(label, "@")
-	})
-	return canvasMentionPattern.ReplaceAllString(out, "")
+	for {
+		out := slackMentionPattern.ReplaceAllStringFunc(markdown, func(m string) string {
+			label := slackMentionPattern.FindStringSubmatch(m)[1]
+			return strings.TrimPrefix(label, "@")
+		})
+		out = canvasMentionPattern.ReplaceAllString(out, "")
+		if out == markdown {
+			return out
+		}
+		markdown = out
+	}
 }
 
 // renderCanvasSection turns markdown into the bot's section: one paragraph
