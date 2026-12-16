@@ -34,6 +34,8 @@ const (
 // person and one integration bot.
 type inviteFixture struct {
 	repo     interfaces.Repository
+	entry    *model.WorkspaceEntry // the workspace with create_on_invite
+	other    *model.WorkspaceEntry // the workspace without it
 	slack    *mockSlackService
 	uc       *usecase.UseCases
 	pub      *recordingCaseEventPublisher
@@ -47,7 +49,7 @@ func newInviteFixture(t *testing.T, opts ...usecase.Option) *inviteFixture {
 	t.Helper()
 	f := &inviteFixture{repo: memory.New(), channels: map[string]*slack.ChannelInfo{}}
 	registry := model.NewWorkspaceRegistry()
-	registry.Register(&model.WorkspaceEntry{
+	f.entry = &model.WorkspaceEntry{
 		Workspace: model.Workspace{ID: inviteWS, Name: "Incidents"},
 		CaseMode:  model.CaseModeChannel,
 		FieldSchema: &config.FieldSchema{Fields: []config.FieldDefinition{
@@ -57,12 +59,14 @@ func newInviteFixture(t *testing.T, opts ...usecase.Option) *inviteFixture {
 		}},
 		CaseOnInvitePattern: regexp.MustCompile(`^inc-(?P<inc_number>[0-9]+)-(?P<product>[a-z]+)(?:-.*)?$`),
 		CaseOnInviteBotIDs:  []string{inviteIntegApp},
-	})
-	registry.Register(&model.WorkspaceEntry{
+	}
+	f.other = &model.WorkspaceEntry{
 		Workspace:   model.Workspace{ID: inviteOtherWS, Name: "Plain"},
 		CaseMode:    model.CaseModeChannel,
 		FieldSchema: &config.FieldSchema{},
-	})
+	}
+	registry.Register(f.entry)
+	registry.Register(f.other)
 
 	f.slack = &mockSlackService{
 		getChannelInfoFn: func(_ context.Context, id string) (*slack.ChannelInfo, error) {
@@ -249,6 +253,114 @@ func TestCaseOnInvite_ACapturedValueOutsideTheSchemaCreatesNothing(t *testing.T)
 	})
 	gt.Value(t, err).NotNil()
 	gt.Array(t, f.cases(t, inviteWS)).Length(0)
+}
+
+func TestCaseOnInvite_ACapturedNumberThatIsNotFiniteCreatesNothing(t *testing.T) {
+	// strconv.ParseFloat accepts these spellings, so a pattern loose enough to
+	// capture them must not store NaN or an infinity as the field value.
+	names := []string{
+		"inc-nan-api", "inc-NaN-api",
+		"inc-inf-api", "inc-Inf-api", "inc-infinity-api",
+		"inc-+inf-api", "inc--inf-api",
+	}
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			f := newInviteFixture(t)
+			f.entry.CaseOnInvitePattern = regexp.MustCompile(`^inc-(?P<inc_number>[-+]?[0-9A-Za-z]+)-(?P<product>[a-z]+)$`)
+			f.channels["C-INC-N"] = &slack.ChannelInfo{ID: "C-INC-N", Name: name, IsMember: true}
+
+			err := f.uc.Slack.HandleSlackEvent(context.Background(), &slackevents.EventsAPIEvent{
+				Type: slackevents.CallbackEvent,
+				InnerEvent: slackevents.EventsAPIInnerEvent{
+					Type: "member_joined_channel",
+					Data: &slackevents.MemberJoinedChannelEvent{User: inviteBotID, Inviter: inviteHuman, Channel: "C-INC-N"},
+				},
+			})
+			gt.Error(t, err).Is(usecase.ErrInvalidArgument)
+			gt.Array(t, f.cases(t, inviteWS)).Length(0)
+			gt.Array(t, f.pub.events).Length(0)
+		})
+	}
+
+	t.Run("a finite number under the same pattern is stored", func(t *testing.T) {
+		f := newInviteFixture(t)
+		f.entry.CaseOnInvitePattern = regexp.MustCompile(`^inc-(?P<inc_number>[-+]?[0-9A-Za-z]+)-(?P<product>[a-z]+)$`)
+		f.channels["C-INC-N"] = &slack.ChannelInfo{ID: "C-INC-N", Name: "inc-42-api", IsMember: true}
+		f.invite(t, inviteBotID, inviteHuman, "C-INC-N")
+
+		cs := f.cases(t, inviteWS)
+		gt.Array(t, cs).Length(1).Required()
+		gt.Value(t, cs[0].FieldValues["inc_number"].Value).Equal(float64(42))
+	})
+}
+
+func TestCaseOnInvite_AWorkspaceTeamIDLimitsWhichInvitationsMatch(t *testing.T) {
+	const (
+		homeTeam  = "T0HOME"
+		otherTeam = "T0OTHER"
+	)
+	cases := map[string]struct {
+		configured string // [slack] team_id of the workspace
+		eventTeam  string // team_id on the event envelope
+		innerTeam  string // team on the member_joined_channel event itself
+		created    bool
+	}{
+		"same team":                              {configured: homeTeam, eventTeam: homeTeam, created: true},
+		"another team":                           {configured: homeTeam, eventTeam: otherTeam, created: false},
+		"no team_id configured":                  {configured: "", eventTeam: otherTeam, created: true},
+		"event names no team":                    {configured: homeTeam, created: true},
+		"envelope empty, inner event same team":  {configured: homeTeam, innerTeam: homeTeam, created: true},
+		"envelope empty, inner event other team": {configured: homeTeam, innerTeam: otherTeam, created: false},
+		"envelope wins over the inner event":     {configured: homeTeam, eventTeam: homeTeam, innerTeam: otherTeam, created: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newInviteFixture(t)
+			f.entry.SlackTeamID = tc.configured
+
+			gt.NoError(t, f.uc.Slack.HandleSlackEvent(context.Background(), &slackevents.EventsAPIEvent{
+				Type:   slackevents.CallbackEvent,
+				TeamID: tc.eventTeam,
+				InnerEvent: slackevents.EventsAPIInnerEvent{
+					Type: "member_joined_channel",
+					Data: &slackevents.MemberJoinedChannelEvent{
+						User: inviteBotID, Inviter: inviteHuman, Channel: inviteChannelID, Team: tc.innerTeam,
+					},
+				},
+			})).Required()
+
+			cs := f.cases(t, inviteWS)
+			if !tc.created {
+				gt.Array(t, cs).Length(0)
+				gt.Array(t, f.pub.events).Length(0)
+				return
+			}
+			gt.Array(t, cs).Length(1).Required()
+			gt.Value(t, cs[0].SlackChannelID).Equal(inviteChannelID)
+			gt.Value(t, cs[0].ReporterID).Equal(inviteHuman)
+		})
+	}
+}
+
+func TestCaseOnInvite_ASkippedTeamFallsThroughToTheNextWorkspace(t *testing.T) {
+	f := newInviteFixture(t)
+	f.entry.SlackTeamID = "T0HOME"
+	f.other.SlackTeamID = "T0OTHER"
+	f.other.CaseOnInvitePattern = regexp.MustCompile(`^inc-`)
+
+	gt.NoError(t, f.uc.Slack.HandleSlackEvent(context.Background(), &slackevents.EventsAPIEvent{
+		Type:   slackevents.CallbackEvent,
+		TeamID: "T0OTHER",
+		InnerEvent: slackevents.EventsAPIInnerEvent{
+			Type: "member_joined_channel",
+			Data: &slackevents.MemberJoinedChannelEvent{User: inviteBotID, Inviter: inviteHuman, Channel: inviteChannelID},
+		},
+	})).Required()
+
+	gt.Array(t, f.cases(t, inviteWS)).Length(0)
+	cs := f.cases(t, inviteOtherWS)
+	gt.Array(t, cs).Length(1).Required()
+	gt.Value(t, cs[0].SlackChannelID).Equal(inviteChannelID)
 }
 
 func TestCaseOnInvite_ATitleChangeKeepsTheChannelName(t *testing.T) {

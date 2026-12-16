@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"math"
 	"strconv"
 
 	"github.com/m-mizutani/goerr/v2"
@@ -21,9 +22,12 @@ import (
 // and has no Case yet, whose name matches a workspace's invite_channel_pattern.
 // Every other join is left alone.
 //
+// teamID is the Slack workspace the event came from; a workspace that pins a
+// [slack] team_id is not matched by a channel of another one.
+//
 // Who invited decides whether the Case is created and who reports it; see
 // authorizeInviter.
-func (uc *SlackUseCases) createCaseOnInvite(ctx context.Context, ev *slackevents.MemberJoinedChannelEvent) error {
+func (uc *SlackUseCases) createCaseOnInvite(ctx context.Context, ev *slackevents.MemberJoinedChannelEvent, teamID string) error {
 	if uc.cases == nil || uc.slackService == nil || uc.registry == nil {
 		return nil
 	}
@@ -60,7 +64,7 @@ func (uc *SlackUseCases) createCaseOnInvite(ctx context.Context, ev *slackevents
 		return nil
 	}
 
-	entry, groups := matchCaseOnInvite(uc.registry, info.Name)
+	entry, groups := matchCaseOnInvite(uc.registry, teamID, info.Name)
 	if entry == nil {
 		return nil
 	}
@@ -135,10 +139,18 @@ func caseOnInviteConfigured(registry *model.WorkspaceRegistry) bool {
 // matchCaseOnInvite returns the first workspace, in configuration order, whose
 // invite_channel_pattern matches channelName, with the named groups the match
 // captured. A group that matched nothing is left out.
-func matchCaseOnInvite(registry *model.WorkspaceRegistry, channelName string) (*model.WorkspaceEntry, map[string]string) {
+//
+// A workspace that sets [slack] team_id only takes channels of that Slack
+// workspace: under an org-level app, two Slack workspaces can each hold a
+// channel of the same name. With either side unknown the name alone decides,
+// as it does for a workspace-level app.
+func matchCaseOnInvite(registry *model.WorkspaceRegistry, teamID, channelName string) (*model.WorkspaceEntry, map[string]string) {
 	for _, entry := range registry.List() {
 		re := entry.CaseOnInvitePattern
 		if re == nil || entry.IsThreadMode() {
+			continue
+		}
+		if entry.SlackTeamID != "" && teamID != "" && entry.SlackTeamID != teamID {
 			continue
 		}
 		m := re.FindStringSubmatch(channelName)
@@ -158,7 +170,8 @@ func matchCaseOnInvite(registry *model.WorkspaceRegistry, channelName string) (*
 
 // inviteFieldValues turns the captured groups into Case field values. Config
 // loading guarantees each group names a text, number or select field; a number
-// that does not parse is rejected rather than dropped.
+// that does not parse, or parses to NaN or an infinity ("nan" and "inf" are
+// valid ParseFloat inputs), is rejected rather than dropped or stored.
 func inviteFieldValues(entry *model.WorkspaceEntry, groups map[string]string) (map[string]model.FieldValue, error) {
 	out := make(map[string]model.FieldValue, len(groups))
 	if entry.FieldSchema == nil {
@@ -172,8 +185,8 @@ func inviteFieldValues(entry *model.WorkspaceEntry, groups map[string]string) (m
 		var value any = raw
 		if def.Type == types.FieldTypeNumber {
 			n, err := strconv.ParseFloat(raw, 64)
-			if err != nil {
-				return nil, goerr.Wrap(ErrInvalidArgument, "captured value is not a number",
+			if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
+				return nil, goerr.Wrap(ErrInvalidArgument, "captured value is not a finite number",
 					goerr.V("field_id", def.ID), goerr.V("value", raw))
 			}
 			value = n

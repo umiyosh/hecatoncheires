@@ -856,13 +856,17 @@ With this pattern, inviting the bot to `inc-123-db-outage` creates a Case titled
   `workspace_channel`, and a name the pattern does not match are ignored.
 - **Which workspace.** The first workspace, in the order the configuration
   files are loaded, whose pattern matches the name. Keep the patterns of
-  different workspaces disjoint.
+  different workspaces disjoint. A workspace that sets `[slack] team_id` is
+  matched only by a channel of that Slack workspace, so under an org-level app
+  a channel of the same name in another Slack workspace does not create a Case
+  in it; a workspace with no `team_id` is matched by the name alone.
 - **One case per channel.** A channel already linked to a Case in any
   workspace creates nothing, so a redelivered event or the bot being removed
   and invited again does not add a second Case. Two deliveries of the same
   event at almost the same moment can both pass this check; this is not
   detected or repaired.
-- **Field values.** A captured `number` value must parse as a number, and a
+- **Field values.** A captured `number` value must parse as a finite number
+  (`nan` and `inf` are rejected), and a
   captured `select` value must be one of the field's option ids; otherwise the
   Case is not created and the error is reported. A named group that captured
   nothing is left unset. A `required` field the pattern does not fill makes

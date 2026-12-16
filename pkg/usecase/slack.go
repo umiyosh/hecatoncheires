@@ -585,7 +585,11 @@ func (uc *SlackUseCases) handleMembershipEvent(ctx context.Context, event *slack
 	}
 
 	if joined != nil {
-		return uc.createCaseOnInvite(ctx, joined)
+		teamID := event.TeamID
+		if teamID == "" {
+			teamID = joined.Team
+		}
+		return uc.createCaseOnInvite(ctx, joined, teamID)
 	}
 	return nil
 }
