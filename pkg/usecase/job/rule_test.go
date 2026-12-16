@@ -729,6 +729,197 @@ func TestRuleJob_AStoppedPairCostsNoStorageCalls(t *testing.T) {
 	}
 }
 
+// judgedOnceCondition allows the pair the first time it is asked, calling race
+// while it does, and fails every judgement after that.
+type judgedOnceCondition struct {
+	race  func()
+	asked atomic.Int32
+}
+
+func (c *judgedOnceCondition) Query(_ context.Context, _ string, _, out any) error {
+	if c.asked.Add(1) > 1 {
+		return errors.New("the condition was judged again")
+	}
+	c.race()
+	res, ok := out.(*model.JobConditionResult)
+	if !ok {
+		return errors.New("unexpected result type")
+	}
+	res.Run = true
+	return nil
+}
+
+// breakableCaseRepo counts Case reads and fails them once broken is set.
+type breakableCaseRepo struct {
+	interfaces.CaseRepository
+	gets   *atomic.Int32
+	broken *atomic.Bool
+}
+
+func (r breakableCaseRepo) Get(ctx context.Context, workspaceID string, id int64) (*model.Case, error) {
+	r.gets.Add(1)
+	if r.broken.Load() {
+		return nil, errors.New("case read failed")
+	}
+	return r.CaseRepository.Get(ctx, workspaceID, id)
+}
+
+type caseBreakingRepo struct {
+	interfaces.Repository
+	gets   atomic.Int32
+	broken atomic.Bool
+}
+
+func (r *caseBreakingRepo) Case() interfaces.CaseRepository {
+	return breakableCaseRepo{CaseRepository: r.Repository.Case(), gets: &r.gets, broken: &r.broken}
+}
+
+// A lifecycle trigger is judged before its lease. If the pair ran and then
+// stopped in between, the record read under the lease no longer matches the
+// one the trigger was judged on. The stop settles it there: the condition is
+// not judged again and the Case is not read again, so neither can fail a
+// trigger that has nothing left to do.
+func TestRuleJob_AStoppedPairIsDroppedBeforeItsConditionIsJudgedAgain(t *testing.T) {
+	ctx := context.Background()
+	cond := &judgedOnceCondition{}
+	j := ruleJob(cond)
+	j.Events = model.JobEvents{
+		Case: &model.CaseEventConfig{On: []model.CaseLifecycle{model.CaseLifecycleCreated}},
+	}
+	f := newRuleFixture(t, j, "")
+	repo := &caseBreakingRepo{Repository: f.repo}
+	runner := job.NewJobRunner(job.RunnerDeps{
+		Repo: repo, Registry: f.registry, LLMClient: f.llm,
+		Executors:  map[model.JobStrategy]jobagent.JobExecutor{model.JobStrategySimple: f.exec},
+		RulePoster: f.poster,
+		Clock:      f.clock,
+	})
+
+	// While this trigger is being judged, another instance runs the pair: its
+	// post succeeds, then the next one is refused for good and stops the pair.
+	ranAt := f.clock()
+	cond.race = func() {
+		gt.NoError(t, f.repo.JobRun().RecordRun(ctx, f.key(), model.JobRunStatusSuccess, ranAt, "run-1", "trace-1", "")).Required()
+		gt.NoError(t, f.repo.JobRun().RecordRuleFailure(ctx, f.key(), ranAt, "run-2", "trace-2", "not_in_channel",
+			model.JobRunFailure{Streak: 1, At: ranAt, Stopped: true})).Required()
+		repo.broken.Store(true)
+	}
+
+	logCtx, out := jsonLogContext(ctx)
+	gt.NoError(t, runner.Run(logCtx, j, job.Event{
+		Domain:        model.JobEventDomainCase,
+		WorkspaceID:   "ws",
+		CaseID:        f.c.ID,
+		Timestamp:     f.clock(),
+		CaseLifecycle: model.CaseLifecycleCreated,
+	})).Required()
+
+	rec := requireRunSummary(t, out)
+	gt.String(t, logString(t, rec, "outcome")).Equal(job.OutcomeSkippedStoppedForTest)
+	// Judged once, before the lease, on one Case read; nothing after it.
+	gt.Number(t, cond.asked.Load()).Equal(int32(1))
+	gt.Number(t, repo.gets.Load()).Equal(int32(1))
+	gt.Array(t, f.poster.snapshot()).Length(0)
+	f.assertNoAgent(t)
+
+	// The record is as the other instance left it.
+	run := f.run(t)
+	gt.Number(t, run.RunCount).Equal(int64(1))
+	gt.Bool(t, run.LastRunAt.Equal(ranAt)).True()
+	gt.String(t, run.LastRunID).Equal("run-2")
+	gt.Number(t, run.FailureStreak).Equal(int64(1))
+	gt.Bool(t, run.Stopped).True()
+
+	// A manual run is how a stop is lifted, so it is not dropped.
+	repo.broken.Store(false)
+	gt.NoError(t, runner.Run(ctx, j, f.manualEvent())).Required()
+	gt.Array(t, f.poster.snapshot()).Length(1)
+	gt.Bool(t, f.run(t).Stopped).False()
+}
+
+// A lifecycle trigger for a pair that is already stopped ends as stopped, not
+// as a run.
+func TestRuleJob_ACaseEventOnAStoppedPairIsSkipped(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		cond model.JobConditionEvaluator
+	}{
+		{"with a condition", &recordingCondition{run: true}},
+		{"without a condition", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j := ruleJob(tc.cond)
+			j.Events = model.JobEvents{
+				Case: &model.CaseEventConfig{On: []model.CaseLifecycle{model.CaseLifecycleCreated}},
+			}
+			f := newRuleFixture(t, j, "")
+			ev := job.Event{
+				Domain:        model.JobEventDomainCase,
+				WorkspaceID:   "ws",
+				CaseID:        f.c.ID,
+				Timestamp:     f.clock(),
+				CaseLifecycle: model.CaseLifecycleCreated,
+			}
+
+			// The pair ran once, then a later post was refused for good.
+			gt.NoError(t, f.runner.Run(ctx, j, ev)).Required()
+			f.setPostErr(slackErr("not_in_channel"))
+			gt.Value(t, f.runner.Run(ctx, j, ev)).NotNil()
+			before := f.run(t)
+			gt.Number(t, before.RunCount).Equal(int64(1))
+			gt.Bool(t, before.Stopped).True()
+			gt.Array(t, f.poster.snapshot()).Length(2)
+
+			f.advance(time.Minute)
+			logCtx, out := jsonLogContext(ctx)
+			gt.NoError(t, f.runner.Run(logCtx, j, ev)).Required()
+
+			rec := requireRunSummary(t, out)
+			gt.String(t, logString(t, rec, "outcome")).Equal(job.OutcomeSkippedStoppedForTest)
+			gt.Array(t, f.poster.snapshot()).Length(2)
+			after := f.run(t)
+			gt.Number(t, after.FailureStreak).Equal(before.FailureStreak)
+			gt.String(t, after.LastRunID).Equal(before.LastRunID)
+			gt.Bool(t, after.Stopped).True()
+		})
+	}
+}
+
+// How long a stop lasts for a cron Job is read off the schedule in UTC, whatever
+// zone the failure time carries. A daily schedule read in the zone of a clock
+// nine hours ahead would hold the stop until that zone's next midnight.
+func TestRuleJob_CronWindowDoesNotFollowTheZoneOfTheFailureTime(t *testing.T) {
+	ctx := context.Background()
+	daily, err := cron.ParseStandard("0 0 * * *")
+	gt.NoError(t, err).Required()
+	j := ruleJob(nil)
+	j.Events.Scheduled = &model.ScheduledEventConfig{Cron: daily, CronExpr: "0 0 * * *"}
+	f := newRuleFixture(t, j, "")
+	ahead := time.FixedZone("UTC+9", 9*60*60)
+
+	// 2026-12-13T23:30Z, told by a clock nine hours ahead.
+	f.setNow(time.Date(2026, 12, 14, 8, 30, 0, 0, ahead))
+	f.setPostErr(slackErr("not_in_channel"))
+	gt.Value(t, f.runner.Run(ctx, j, f.event())).NotNil()
+	gt.Bool(t, f.run(t).Stopped).True()
+	gt.Array(t, f.poster.snapshot()).Length(1)
+
+	// 23:55Z the same day: the schedule has not fired since, so still stopped.
+	f.setNow(time.Date(2026, 12, 14, 8, 55, 0, 0, ahead))
+	gt.NoError(t, f.runner.Run(ctx, j, f.event())).Required()
+	gt.Array(t, f.poster.snapshot()).Length(1)
+
+	// 00:05Z the next day: it fired at 00:00Z, and the pair is attempted again.
+	f.setNow(time.Date(2026, 12, 14, 9, 5, 0, 0, ahead))
+	f.setPostErr(nil)
+	gt.NoError(t, f.runner.Run(ctx, j, f.event())).Required()
+	gt.Array(t, f.poster.snapshot()).Length(2)
+	run := f.run(t)
+	gt.Bool(t, run.Stopped).False()
+	gt.Number(t, run.FailureStreak).Equal(int64(0))
+}
+
 // failureWriteProbe checks, at the moment a rule failure is stored, that the
 // failing run still holds the lease, and then lets a manual run succeed right
 // after the write, as an operator could the instant the lease is free.

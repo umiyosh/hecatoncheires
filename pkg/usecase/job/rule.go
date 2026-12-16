@@ -47,11 +47,16 @@ func ruleRetryOf(j *model.Job, run *model.JobRun, now time.Time) ruleRetry {
 
 // failureCounts reports whether a failure at failedAt still counts at now: it
 // does unless there is none, or a cron schedule has fired since.
+//
+// The schedule is read in UTC. A cron schedule with no zone of its own fires
+// in the zone of the time it is asked about, so a failure time carrying
+// another zone (the clock's, or the one a repository hands back) would move
+// the window by that offset.
 func failureCounts(j *model.Job, failedAt, now time.Time) bool {
 	if failedAt.IsZero() {
 		return false
 	}
-	if s := j.Events.Scheduled; s != nil && s.Cron != nil && !s.Cron.Next(failedAt).After(now) {
+	if s := j.Events.Scheduled; s != nil && s.Cron != nil && !s.Cron.Next(failedAt.UTC()).After(now.UTC()) {
 		return false
 	}
 	return true
@@ -59,7 +64,7 @@ func failureCounts(j *model.Job, failedAt, now time.Time) bool {
 
 // stoppedBySweep reports whether a scheduled trigger is for a pair the sweep
 // read as stopped. Such a trigger is dropped before the condition and the
-// lease, so a stopped pair costs no read and no write per tick. runRule checks
+// lease, so a stopped pair costs no read and no write per tick. Run checks
 // again under the lease, on the record as it is then, for a trigger raised
 // before the pair stopped and for case events, which carry no record.
 func stoppedBySweep(j *model.Job, ev Event, now time.Time) bool {
@@ -77,8 +82,9 @@ type ruleFailure struct {
 // No LLM is involved, so there are no prompts, no tools and no operational
 // session log: the action's own post is the only thing that reaches Slack.
 //
-// It is entered with the lease held and after the run condition allowed the
-// pair. It is not subject to the scheduled concurrency limit, which exists to
+// It is entered with the lease held, after the run condition allowed the pair
+// and after Run dropped every trigger but a manual one for a pair that
+// stopped. It is not subject to the scheduled concurrency limit, which exists to
 // keep agent runs from hitting LLM rate limits; a rule run makes one Slack call.
 //
 // A failed run does NOT advance LastRunAt: it is recorded as FAILED with the
@@ -103,10 +109,6 @@ func (r *JobRunner) runRule(ctx context.Context, j *model.Job, ev Event, key mod
 
 	prevLastRunAt := lastRunAtOf(existing)
 	retry := ruleRetryOf(j, existing, stageAt)
-	if retry.stopped && ev.Domain != model.JobEventDomainManual {
-		sum.outcome = outcomeSkippedStopped
-		return nil
-	}
 	fail := func(f ruleFailure) error {
 		return r.recordRuleFailure(ctx, key, prevLastRunAt, retry, f)
 	}

@@ -901,6 +901,15 @@ events.scheduled = { every = "1m" }
 type = "slack_post"
 text = "x"
 `,
+		"interactive and actions": `
+[[job]]
+id = "bad"
+interactive = true
+events.scheduled = { every = "1m" }
+[[job.actions]]
+type = "slack_post"
+text = "x"
+`,
 		"unknown action type": `
 [[job]]
 id = "bad"

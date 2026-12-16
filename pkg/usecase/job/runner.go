@@ -451,6 +451,14 @@ func (r *JobRunner) Run(ctx context.Context, j *model.Job, ev Event) error {
 		return goerr.Wrap(getErr, "check job run suspension state before run",
 			goerr.V("job_id", j.ID), goerr.V("case_id", ev.CaseID))
 	}
+	// A rule pair the record shows as stopped is dropped here, before anything
+	// else is read for it. The condition would otherwise be judged again when
+	// the record moved since the trigger was judged, and a Case read or a
+	// policy error there would fail a trigger that had nothing left to do.
+	if j.IsRule() && ev.Domain != model.JobEventDomainManual && ruleRetryOf(j, existing, leaseAt).stopped {
+		sum.outcome = outcomeSkippedStopped
+		return nil
+	}
 	// The trigger was judged before the lease, on the run record as it was
 	// read then. A run of the same pair that finished in between — a second
 	// tick on another instance, a lifecycle event delivered twice — makes

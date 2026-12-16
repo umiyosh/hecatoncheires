@@ -165,6 +165,7 @@ const (
 	OutcomeSkippedSlotsFullForTest = string(outcomeSkippedSlotsFull)
 	OutcomeSkippedRunningForTest   = string(outcomeSkippedRunning)
 	OutcomeSkippedConditionForTest = string(outcomeSkippedCondition)
+	OutcomeSkippedStoppedForTest   = string(outcomeSkippedStopped)
 )
 
 // CaseTaskContextForTest exposes caseTaskContext, which decides which Slack
