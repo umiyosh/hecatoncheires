@@ -62,11 +62,6 @@ func (uc *CaseUseCase) UpdateCaseCanvas(ctx context.Context, workspaceID string,
 
 	recorded := c.SlackCanvasID
 	canvasID, err := uc.writeCaseCanvas(ctx, c.SlackChannelID, recorded, section)
-	// The recorded canvas is gone (someone deleted it): the channel's current
-	// canvas, or a new one, takes its place.
-	if errors.Is(err, slack.ErrCanvasNotFound) && recorded != "" {
-		canvasID, err = uc.writeCaseCanvas(ctx, c.SlackChannelID, "", section)
-	}
 	if err != nil {
 		return err
 	}
@@ -87,49 +82,82 @@ func (uc *CaseUseCase) UpdateCaseCanvas(ctx context.Context, workspaceID string,
 }
 
 // writeCaseCanvas writes section into the canvas of channelID and returns the
-// canvas id. canvasID is the canvas recorded on the Case, or "" to take the
-// channel's canvas, creating one with section as its content when the
-// channel has none.
-func (uc *CaseUseCase) writeCaseCanvas(ctx context.Context, channelID, canvasID, section string) (string, error) {
-	if canvasID == "" {
-		info, err := uc.slackService.GetChannelInfo(ctx, channelID)
-		if err != nil {
-			return "", goerr.Wrap(err, "read the channel canvas", goerr.V("channel_id", channelID))
-		}
-		canvasID = info.CanvasID
-	}
-	if canvasID == "" {
-		created, err := uc.slackService.CreateChannelCanvas(ctx, channelID, section)
+// id of the canvas it wrote. It tries, in order, the canvas recorded on the
+// Case, the canvas conversations.info names for the channel, and a new channel
+// canvas with section as its content.
+//
+// A canvas that no longer exists (someone deleted it) is passed over for the
+// next candidate. That covers the canvas conversations.info names too: Slack
+// can go on naming a channel canvas after it was deleted, and stopping there
+// would leave the Case with nothing to write to until someone creates a
+// canvas by hand.
+func (uc *CaseUseCase) writeCaseCanvas(ctx context.Context, channelID, recorded, section string) (string, error) {
+	if recorded != "" {
+		err := uc.writeBotCanvasSection(ctx, recorded, section)
 		if err == nil {
-			return created, nil
+			return recorded, nil
 		}
-		if !errors.Is(err, slack.ErrChannelCanvasExists) {
-			return "", goerr.Wrap(err, "create the channel canvas", goerr.V("channel_id", channelID))
+		if !errors.Is(err, slack.ErrCanvasNotFound) {
+			return "", err
 		}
-		// Someone created the canvas between the lookup and the create.
-		info, err := uc.slackService.GetChannelInfo(ctx, channelID)
-		if err != nil {
-			return "", goerr.Wrap(err, "read the channel canvas", goerr.V("channel_id", channelID))
-		}
-		if info.CanvasID == "" {
-			return "", goerr.New("slack reported a channel canvas that conversations.info does not name",
-				goerr.V("channel_id", channelID))
-		}
-		canvasID = info.CanvasID
 	}
 
+	info, err := uc.slackService.GetChannelInfo(ctx, channelID)
+	if err != nil {
+		return "", goerr.Wrap(err, "read the channel canvas", goerr.V("channel_id", channelID))
+	}
+	// The recorded canvas was just found gone; asking for it again by the
+	// channel's name for it would only repeat the answer.
+	if named := info.CanvasID; named != "" && named != recorded {
+		err := uc.writeBotCanvasSection(ctx, named, section)
+		if err == nil {
+			return named, nil
+		}
+		if !errors.Is(err, slack.ErrCanvasNotFound) {
+			return "", err
+		}
+	}
+
+	created, err := uc.slackService.CreateChannelCanvas(ctx, channelID, section)
+	if err == nil {
+		return created, nil
+	}
+	if !errors.Is(err, slack.ErrChannelCanvasExists) {
+		return "", goerr.Wrap(err, "create the channel canvas", goerr.V("channel_id", channelID))
+	}
+	// Someone created the canvas between the lookup and the create. This is
+	// the last attempt: whatever it answers is returned, so a channel whose
+	// canvas Slack both reports and cannot find ends in an error, not a loop.
+	info, err = uc.slackService.GetChannelInfo(ctx, channelID)
+	if err != nil {
+		return "", goerr.Wrap(err, "read the channel canvas", goerr.V("channel_id", channelID))
+	}
+	if info.CanvasID == "" {
+		return "", goerr.New("slack reported a channel canvas that conversations.info does not name",
+			goerr.V("channel_id", channelID))
+	}
+	if err := uc.writeBotCanvasSection(ctx, info.CanvasID, section); err != nil {
+		return "", err
+	}
+	return info.CanvasID, nil
+}
+
+// writeBotCanvasSection writes section into canvasID: over the bot's section
+// when the canvas has one, at the end otherwise. A canvas that no longer
+// exists answers slack.ErrCanvasNotFound, from the lookup or from the edit.
+func (uc *CaseUseCase) writeBotCanvasSection(ctx context.Context, canvasID, section string) error {
 	sectionID, err := uc.findBotCanvasSection(ctx, canvasID)
 	if err != nil {
-		return "", err
+		return err
 	}
 	change := slack.CanvasChange{Operation: slack.CanvasOpInsertAtEnd, Markdown: section}
 	if sectionID != "" {
 		change = slack.CanvasChange{Operation: slack.CanvasOpReplace, SectionID: sectionID, Markdown: section}
 	}
 	if err := uc.slackService.EditCanvas(ctx, canvasID, change); err != nil {
-		return "", goerr.Wrap(err, "write the bot section", goerr.V("canvas_id", canvasID))
+		return goerr.Wrap(err, "write the bot section", goerr.V("canvas_id", canvasID))
 	}
-	return canvasID, nil
+	return nil
 }
 
 // findBotCanvasSection returns the id of the section carrying the bot heading

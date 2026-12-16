@@ -141,7 +141,9 @@ touching what people wrote there:
   run notifies nobody.
 - The canvas id is recorded on the case (`Case.SlackCanvasID`). If that canvas
   is deleted, the next call takes the channel's current canvas, or creates a new
-  one, and records it. Recording the id does not change the case's `UpdatedAt`.
+  one, and records it. A new one is also created when the canvas Slack names for
+  the channel is itself gone, which Slack can report for a while after a
+  deletion. Recording the id does not change the case's `UpdatedAt`.
 
 **Both Slack read tools are size-bounded.** `--slack-tool-max-text-size` cuts one
 message's `text`, and `--slack-tool-max-result-size` bounds the combined size of

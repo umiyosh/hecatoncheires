@@ -48,6 +48,12 @@ type canvasFixture struct {
 	edits         []canvasEdit
 	// lookupErr answers every lookup on that canvas id.
 	lookupErr map[string]error
+	// editErr answers every edit of that canvas id.
+	editErr map[string]error
+	// staleChannelCanvas, when set, is what conversations.info keeps reporting
+	// whatever is created: a deleted canvas Slack still names.
+	staleChannelCanvas string
+	infoCalls          int
 }
 
 func newCanvasFixture(t *testing.T, lang i18n.Lang, mutate func(*model.Case)) *canvasFixture {
@@ -56,10 +62,15 @@ func newCanvasFixture(t *testing.T, lang i18n.Lang, mutate func(*model.Case)) *c
 		repo:      memory.New(),
 		sections:  map[string][]string{},
 		lookupErr: map[string]error{},
+		editErr:   map[string]error{},
 	}
 	registry := registryFor(lang)
 	svc := &mockSlackService{
 		getChannelInfoFn: func(_ context.Context, channelID string) (*slack.ChannelInfo, error) {
+			f.infoCalls++
+			if f.staleChannelCanvas != "" {
+				return &slack.ChannelInfo{ID: channelID, CanvasID: f.staleChannelCanvas}, nil
+			}
 			return &slack.ChannelInfo{ID: channelID, CanvasID: f.channelCanvas}, nil
 		},
 		createChannelCanvasFn: func(_ context.Context, channelID, markdown string) (string, error) {
@@ -79,7 +90,7 @@ func newCanvasFixture(t *testing.T, lang i18n.Lang, mutate func(*model.Case)) *c
 		},
 		editCanvasFn: func(_ context.Context, canvasID string, change slack.CanvasChange) error {
 			f.edits = append(f.edits, canvasEdit{canvasID: canvasID, change: change})
-			return nil
+			return f.editErr[canvasID]
 		},
 	}
 	f.uc = usecase.NewCaseUseCase(f.repo, registry, svc, nil, "")
@@ -206,6 +217,144 @@ func TestUpdateCaseCanvas_ADeletedCanvasIsReplaced(t *testing.T) {
 	stored := f.stored(t)
 	gt.Value(t, stored.SlackCanvasID).Equal("F-CREATED")
 	gt.Bool(t, stored.UpdatedAt.Equal(f.updatedAt)).True()
+}
+
+// conversations.info can go on naming a channel canvas after it was deleted.
+// With no canvas recorded on the Case yet, that stale id is the first one
+// tried; finding it gone must lead to a new canvas, not to an error.
+func TestUpdateCaseCanvas_ADeletedCanvasTheChannelStillNamesIsReplaced(t *testing.T) {
+	heading := canvasHeadingFor(i18n.LangEN)
+	section := "**" + heading + "**  \nResolved."
+
+	t.Run("the lookup finds it gone", func(t *testing.T) {
+		f := newCanvasFixture(t, i18n.LangEN, nil)
+		f.staleChannelCanvas = "F-STALE"
+		f.lookupErr["F-STALE"] = goerr.Wrap(slack.ErrCanvasNotFound, "lookup")
+
+		gt.NoError(t, f.uc.UpdateCaseCanvas(context.Background(), canvasWS, f.caseID, "Resolved.")).Required()
+
+		gt.Value(t, f.lookups).Equal([]string{"F-STALE|" + heading})
+		gt.Array(t, f.edits).Length(0)
+		gt.Value(t, f.created).Equal([]string{section})
+		gt.Number(t, f.infoCalls).Equal(1)
+		stored := f.stored(t)
+		gt.Value(t, stored.SlackCanvasID).Equal("F-CREATED")
+		gt.Bool(t, stored.UpdatedAt.Equal(f.updatedAt)).True()
+	})
+
+	t.Run("the edit finds it gone", func(t *testing.T) {
+		f := newCanvasFixture(t, i18n.LangEN, nil)
+		f.staleChannelCanvas = "F-STALE"
+		f.editErr["F-STALE"] = goerr.Wrap(slack.ErrCanvasNotFound, "edit")
+
+		gt.NoError(t, f.uc.UpdateCaseCanvas(context.Background(), canvasWS, f.caseID, "Resolved.")).Required()
+
+		gt.Value(t, f.edits).Equal([]canvasEdit{{
+			canvasID: "F-STALE",
+			change:   slack.CanvasChange{Operation: slack.CanvasOpInsertAtEnd, Markdown: section},
+		}})
+		gt.Value(t, f.created).Equal([]string{section})
+		gt.Number(t, f.infoCalls).Equal(1)
+		gt.Value(t, f.stored(t).SlackCanvasID).Equal("F-CREATED")
+	})
+}
+
+// The recorded canvas was deleted and conversations.info still names it: the
+// retry must not stop at the same missing canvas.
+func TestUpdateCaseCanvas_ADeletedRecordedCanvasTheChannelStillNamesIsReplaced(t *testing.T) {
+	heading := canvasHeadingFor(i18n.LangEN)
+	section := "**" + heading + "**  \nResolved."
+
+	t.Run("the channel still names the recorded canvas", func(t *testing.T) {
+		f := newCanvasFixture(t, i18n.LangEN, func(c *model.Case) { c.SlackCanvasID = "F-DELETED" })
+		f.staleChannelCanvas = "F-DELETED"
+		f.editErr["F-DELETED"] = goerr.Wrap(slack.ErrCanvasNotFound, "edit")
+
+		gt.NoError(t, f.uc.UpdateCaseCanvas(context.Background(), canvasWS, f.caseID, "Resolved.")).Required()
+
+		// The missing canvas is asked for once, not again under the channel's
+		// name for it.
+		gt.Value(t, f.edits).Equal([]canvasEdit{{
+			canvasID: "F-DELETED",
+			change:   slack.CanvasChange{Operation: slack.CanvasOpInsertAtEnd, Markdown: section},
+		}})
+		gt.Value(t, f.created).Equal([]string{section})
+		gt.Number(t, f.infoCalls).Equal(1)
+		stored := f.stored(t)
+		gt.Value(t, stored.SlackCanvasID).Equal("F-CREATED")
+		gt.Bool(t, stored.UpdatedAt.Equal(f.updatedAt)).True()
+	})
+
+	t.Run("the channel names another deleted canvas", func(t *testing.T) {
+		f := newCanvasFixture(t, i18n.LangEN, func(c *model.Case) { c.SlackCanvasID = "F-DELETED" })
+		f.staleChannelCanvas = "F-STALE"
+		f.editErr["F-DELETED"] = goerr.Wrap(slack.ErrCanvasNotFound, "edit")
+		f.lookupErr["F-STALE"] = goerr.Wrap(slack.ErrCanvasNotFound, "lookup")
+
+		gt.NoError(t, f.uc.UpdateCaseCanvas(context.Background(), canvasWS, f.caseID, "Resolved.")).Required()
+
+		gt.Array(t, f.edits).Length(1).Required()
+		gt.Value(t, f.edits[0].canvasID).Equal("F-DELETED")
+		gt.Value(t, f.created).Equal([]string{section})
+		gt.Value(t, f.stored(t).SlackCanvasID).Equal("F-CREATED")
+	})
+
+	t.Run("the channel names a live canvas", func(t *testing.T) {
+		f := newCanvasFixture(t, i18n.LangEN, func(c *model.Case) { c.SlackCanvasID = "F-DELETED" })
+		f.channelCanvas = "F-HUMAN"
+		f.lookupErr["F-DELETED"] = goerr.Wrap(slack.ErrCanvasNotFound, "lookup")
+
+		gt.NoError(t, f.uc.UpdateCaseCanvas(context.Background(), canvasWS, f.caseID, "Resolved.")).Required()
+
+		gt.Array(t, f.created).Length(0)
+		gt.Value(t, f.edits).Equal([]canvasEdit{{
+			canvasID: "F-HUMAN",
+			change:   slack.CanvasChange{Operation: slack.CanvasOpInsertAtEnd, Markdown: section},
+		}})
+		gt.Value(t, f.stored(t).SlackCanvasID).Equal("F-HUMAN")
+	})
+}
+
+// Slack says the channel has a canvas, and the only one it names is gone. The
+// write ends there with the error instead of going round again.
+func TestUpdateCaseCanvas_ACanvasSlackReportsButCannotFindIsAnError(t *testing.T) {
+	f := newCanvasFixture(t, i18n.LangEN, nil)
+	f.staleChannelCanvas = "F-STALE"
+	f.lookupErr["F-STALE"] = goerr.Wrap(slack.ErrCanvasNotFound, "lookup")
+	f.createErr = slack.ErrChannelCanvasExists
+
+	err := f.uc.UpdateCaseCanvas(context.Background(), canvasWS, f.caseID, "Resolved.")
+	gt.Error(t, err).Is(slack.ErrCanvasNotFound)
+
+	gt.Array(t, f.created).Length(1)
+	gt.Number(t, f.infoCalls).Equal(2)
+	gt.Array(t, f.edits).Length(0)
+	gt.Value(t, f.stored(t).SlackCanvasID).Equal("")
+}
+
+// An error other than "the canvas is gone" is not a reason to create a canvas.
+func TestUpdateCaseCanvas_AFailedWriteCreatesNothing(t *testing.T) {
+	failure := goerr.New("slack answered an error")
+
+	t.Run("on the recorded canvas", func(t *testing.T) {
+		f := newCanvasFixture(t, i18n.LangEN, func(c *model.Case) { c.SlackCanvasID = "F-RECORDED" })
+		f.editErr["F-RECORDED"] = failure
+
+		gt.Error(t, f.uc.UpdateCaseCanvas(context.Background(), canvasWS, f.caseID, "Resolved.")).Is(failure)
+		gt.Array(t, f.created).Length(0)
+		gt.Number(t, f.infoCalls).Equal(0)
+		gt.Value(t, f.stored(t).SlackCanvasID).Equal("F-RECORDED")
+	})
+
+	t.Run("on the canvas the channel names", func(t *testing.T) {
+		f := newCanvasFixture(t, i18n.LangEN, nil)
+		f.channelCanvas = "F-HUMAN"
+		f.editErr["F-HUMAN"] = failure
+
+		gt.Error(t, f.uc.UpdateCaseCanvas(context.Background(), canvasWS, f.caseID, "Resolved.")).Is(failure)
+		gt.Array(t, f.created).Length(0)
+		gt.Value(t, f.stored(t).SlackCanvasID).Equal("")
+	})
 }
 
 func TestUpdateCaseCanvas_ACanvasCreatedConcurrentlyIsUsed(t *testing.T) {
