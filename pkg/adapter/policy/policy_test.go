@@ -94,7 +94,7 @@ func TestReferencedInputs(t *testing.T) {
 		reads   map[string]bool
 	}{
 		"static references only": {
-			modules: []string{"package job\n\nrun if {\n\tinput.case.fields.product == \"hp\"\n\tinput.job.run_count < 20\n}\n"},
+			modules: []string{"package job\n\nrun if {\n\tinput.case.fields.product == \"web\"\n\tinput.job.run_count < 20\n}\n"},
 			reads: map[string]bool{
 				"channel":                false,
 				"case.new_message_count": false,

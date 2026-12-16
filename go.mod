@@ -26,9 +26,9 @@ require (
 	github.com/m-mizutani/gt v0.2.1
 	github.com/m-mizutani/masq v0.2.2
 	github.com/m-mizutani/opaq v0.4.0
-	github.com/open-policy-agent/opa v1.18.2
 	github.com/mattn/go-isatty v0.0.23
 	github.com/modelcontextprotocol/go-sdk v1.6.1
+	github.com/open-policy-agent/opa v1.18.2
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/shurcooL/githubv4 v0.0.0-20260209031235-2402fdf4a9ed
